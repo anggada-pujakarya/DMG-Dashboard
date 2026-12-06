@@ -1,0 +1,95 @@
+# DMG Dashboard
+
+Android app for monitoring, analysing and summarising the monthly social media performance of
+**Dedy Irvan (Paman Dedy)** and **Anya (MalaikaGallery)** on YouTube, Instagram and TikTok.
+Built for sideloading on the Samsung Galaxy Z Fold8 (Wide). The layout adapts to the folded cover screen and the unfolded inner screen.
+
+Aplikasi Android untuk memantau, menganalisis, dan merangkum performa media sosial bulanan
+**Dedy Irvan (Paman Dedy)** dan **Anya (MalaikaGallery)** di YouTube, Instagram, dan TikTok.
+
+---
+
+## How it works / Cara kerja
+
+```
+Google Drive (Campaign Tracker YYYYMM, Content Ideas)
+        │  read by
+        ▼
+Apps Script engine  (backend/Code.gs, runs in the PUJAKARYA Google account)
+  • every Friday 17:00 WIB + max 2 manual refreshes/day (shared by all phones)
+  • numbers computed in code; Gemini writes the text (ID + EN) and matches ideas
+  • serves JSON, protected by an access code
+        │
+        ▼
+Android app (this repo)  →  caches the latest data, works offline, self-updates from GitHub Releases
+```
+
+- **Numbers are never written by AI.** Counts, totals, averages and Top/Bottom 3 are calculated by the engine from the sheets.
+  Gemini only writes the key summary, the "what it is / why / tip" notes, and the matching of ideas to published posts.
+- **Stories** are counted but have no metrics. They show "-" and have no link.
+- **Blank, "-" or N/A metrics** stay "-". They are never counted as 0. Posts whose metrics the team hasn't filled in yet are marked *pending*.
+- **Top 3 / Bottom 3 per platform.** "Works" means ER above that platform's monthly average, ranked by high views + high engagement.
+  "Kurang works" means ER below the average, ranked by low views + low engagement. The average ER uses organic posts only, so Paid Boost doesn't distort it.
+  YouTube has no share/save data, so it's only compared with YouTube.
+- **Content Ideas** are never rejected automatically. Status comes from the team's own sheet columns (Status / Hasil Pertimbangan), and Gemini fills in the gaps.
+  *Ditolak/Rejected* only appears when the team writes it in the sheet.
+- The **Ideation Pool** is skipped on purpose, because it duplicates the Campaign Trackers.
+
+### Sheet conventions the engine relies on
+- The engine looks for the Drive folders **`Campaign Tracker - DMG Dashboard`** and **`Content Ideas - DMG Dashboard`** by name
+  (or the script properties `TRACKER_FOLDER_ID` / `IDEAS_FOLDER_ID`). Keep those folder names, or set the properties if you rename them.
+- File name contains `Campaign Tracker YYYYMM` (e.g. `Campaign Tracker 202612 - Paman Dedy x Malaika Gallery - PUJAKARYA`) inside the Campaign Tracker folder.
+- The tracker tab has a header row with `POST DATE` and `CHANNEL`. Other columns are matched by name, so column order can change between months.
+- `CHANNEL` contains the platform and creator, e.g. `Instagram Paman Dedy`, `YouTube Anya`, `TikTok Anya`.
+  For appearances on someone else's channel, write `Partner Channel (Paman Dedy)`. Without a name, the row is listed but not counted.
+- `METRIC STATUS` = `ORGANIC` or `PAID BOOST`.
+- Content Ideas files: one idea tab per creator (e.g. `Dedy - Content Ideas`, `Anya - Content Ideas`, `Dedy - 100 Content Ideas`).
+  Tabs named `Copy of …`, KPI, monitor, summary or archive tabs are ignored.
+
+---
+
+## 1. Engine setup (once) / Setup engine (sekali)
+
+1. Open <https://script.google.com> with the PUJAKARYA Google account that owns the Drive folders → **New project**. Name it `DMG Dashboard Engine`.
+2. Replace the content of `Code.gs` with [`backend/Code.gs`](backend/Code.gs).
+3. Left sidebar **Services (+)** → **Google Sheets API** → **Add**. (Recommended: reads the big trackers faster. Without it the engine falls back to SpreadsheetApp.)
+   Alternative: **Project Settings** → tick *Show "appsscript.json" manifest file in editor* and paste [`backend/appsscript.json`](backend/appsscript.json).
+4. **Project Settings → Script Properties → Add script property**
+   `GEMINI_API_KEY` = your key from <https://aistudio.google.com/apikey>.
+   Optional: `GEMINI_MODEL` = a specific model ID. If you leave it out, the newest Flash model available to the key is picked automatically.
+5. In the editor choose the function **`setup`** → **Run** → allow the permissions.
+   The log shows the **ACCESS CODE** (e.g. `DMG-7K3P9Q`). The first full build starts right away and continues in the background (≈10–20 minutes on the free tier).
+6. **Deploy → New deployment → Web app**: *Execute as* **Me**, *Who has access* **Anyone** → **Deploy** → copy the **Web app URL** (ends with `/exec`).
+7. (Optional, recommended) GitHub repo → **Settings → Secrets and variables → Actions → Variables → New variable**
+   `ENGINE_URL` = the web app URL. New APKs then only ask for the access code.
+
+Useful editor functions: `showAccessCode`, `rotateAccessCode` (phones must enter the new code), `rebuildAll` (re-read every month and re-ask Gemini).
+
+> **Free tier note.** The Gemini free tier is enough for this app. Google may use free-tier prompts and responses to improve its products, and human reviewers may read them.
+> If that matters for these clients, enable billing on the key. No code change is needed.
+
+## 2. Release the APK / Rilis APK
+
+1. Repo → **Settings → Secrets and variables → Actions → New repository secret**
+   `SIGNING_PASSPHRASE` = a long passphrase you make up (20+ characters). **Keep it.** Every future release must use the same one.
+   The first release creates the signing key and commits it **encrypted** with this passphrase (`signing/release.jks.enc`).
+2. **Actions → Release APK → Run workflow** → version `1.0.0` (next time `1.0.1`, `1.1.0`, …).
+3. The signed APK appears under **Releases** as `DMG-Dashboard-vX.Y.Z.apk`.
+
+## 3. Install on the Galaxy Z Fold8 / Instal
+
+1. Open the latest release on the phone → download the APK → allow *Install unknown apps* for your browser → install.
+2. Open **DMG Dashboard** → enter the access code (and the engine URL if it wasn't baked in).
+3. Updates: **Settings → App updates → Check for updates**. The app downloads the new APK and opens the installer. Data and settings are kept.
+
+---
+
+## Development
+
+- Android: Kotlin + Jetpack Compose (Material 3), minSdk 29, targetSdk 35, no Google sign-in needed on phones.
+  Adaptive layout: bottom bar + single column when folded, navigation rail + two panes aligned to the hinge when unfolded.
+- `./gradlew assembleDebug` to build locally. CI (`Build check`) compiles every push and runs the engine tests:
+  `node backend/test/engine.test.js` (parsing, ranking, idea rules) and `node backend/test/engine.e2e.test.js` (full job run with simulated Drive/Sheets/Gemini).
+- Engine API (GET, all need `code=`): `action=index | month&ym=YYYYMM | ideas | log | status | refresh`.
+
+PUJAKARYA · Paman Dedy × Malaika Gallery

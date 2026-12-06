@@ -1,0 +1,1602 @@
+/**
+ * DMG Dashboard Engine — Google Apps Script backend
+ * Paman Dedy (Dedy Irvan) x Anya (Malaika Gallery) · PUJAKARYA
+ *
+ * What it does
+ *  - Reads every "Campaign Tracker YYYYMM" spreadsheet in the tracker folder and every
+ *    Content Ideas spreadsheet in the ideas folder (the Ideation Pool is intentionally skipped).
+ *  - Computes all numbers deterministically (counts, totals, averages, Top/Bottom 3 per platform).
+ *  - Uses the Gemini API only for words: key summary, "what / why / tip" notes (ID + EN),
+ *    and matching content ideas to published posts. Ideas are never auto-rejected.
+ *  - Runs automatically every Friday 17:00 WIB, plus max 2 manual refreshes per day (shared by all phones).
+ *  - Serves JSON to the Android app through a web app protected by an access code.
+ *
+ * Setup: see README.md (section "Engine setup").
+ */
+
+var ENGINE_VERSION = '1.0.0';
+var PARSE_VERSION = 1;
+
+// Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
+// The engine finds the folders by name once and keeps their IDs in Script Properties
+// (TRACKER_FOLDER_ID / IDEAS_FOLDER_ID). You can also set those properties yourself.
+var FOLDER_NAMES = { TRACKER: 'Campaign Tracker - DMG Dashboard', IDEAS: 'Content Ideas - DMG Dashboard' };
+
+var CONFIG = {
+  DATA_FOLDER_NAME: 'DMG Dashboard Engine Data',
+  TZ: 'Asia/Jakarta',
+  TZ_OFFSET_HOURS: 7,
+  AUTO_WEEKDAY: 5, // Friday (0 = Sunday)
+  AUTO_HOUR: 17,
+  MANUAL_LIMIT_PER_DAY: 2,
+  TIME_BUDGET_MS: 3.5 * 60 * 1000,
+  HARD_STOP_MS: 4.2 * 60 * 1000,
+  STALE_JOB_MS: 30 * 60 * 1000,
+  GEMINI_MIN_INTERVAL_MS: 12000,
+  IDEA_CHUNK: 30,
+  LOG_KEEP: 60
+};
+
+var PLATFORMS = ['YT', 'IG', 'TT'];
+var CREATORS = ['DEDY', 'ANYA'];
+var CREATOR_NAMES = { DEDY: 'Dedy Irvan (Paman Dedy)', ANYA: 'Anya (Malaika Gallery)' };
+var MONTH_ID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+var MONTH_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+var MONTH_LOOKUP = {
+  jan: 1, january: 1, januari: 1,
+  feb: 2, february: 2, februari: 2, pebruari: 2,
+  mar: 3, march: 3, maret: 3,
+  apr: 4, april: 4,
+  may: 5, mei: 5,
+  jun: 6, june: 6, juni: 6,
+  jul: 7, july: 7, juli: 7,
+  aug: 8, august: 8, agu: 8, agt: 8, agus: 8, agustus: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10, okt: 10, oktober: 10,
+  nov: 11, november: 11, nop: 11, nopember: 11,
+  dec: 12, december: 12, des: 12, desember: 12
+};
+
+/* =====================================================================================
+ * 1. PURE HELPERS (no Apps Script services — unit-testable in Node)
+ * ===================================================================================== */
+
+function norm_(s) {
+  return String(s === null || s === undefined ? '' : s).replace(/\s+/g, ' ').trim().toUpperCase();
+}
+
+function clean_(s) {
+  return String(s === null || s === undefined ? '' : s).replace(/\s+/g, ' ').trim();
+}
+
+function isBlankish_(s) {
+  var t = clean_(s).toLowerCase();
+  return !t || t === '-' || t === '–' || t === '—' || t === 'n/a' || t === 'na' || t === 'none';
+}
+
+/** Parses "1,800", "4329", "206k", "3.7M", "26,6k", "1.2 jt", numbers. Blank, "-", "N/A" -> null. */
+function parseNum_(v) {
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'number') return isFinite(v) ? v : null;
+  if (typeof v === 'boolean') return null;
+  var s = String(v).trim().toLowerCase();
+  if (isBlankish_(s)) return null;
+  s = s.replace(/\s+/g, '').replace(/^\+/, '');
+  var m = s.match(/^([\d.,]+)(k|rb|ribu|m|jt|juta|mio)?$/);
+  if (!m) return null;
+  var num = m[1];
+  var suf = m[2];
+  if (suf) {
+    var mult = (suf === 'k' || suf === 'rb' || suf === 'ribu') ? 1e3 : 1e6;
+    num = num.replace(/,/g, '.');
+    var parts = num.split('.');
+    if (parts.length > 2) num = parts.slice(0, -1).join('') + '.' + parts[parts.length - 1];
+    var f = parseFloat(num);
+    return isNaN(f) ? null : Math.round(f * mult);
+  }
+  if (/^\d{1,3}([.,]\d{3})+$/.test(num)) return parseInt(num.replace(/[.,]/g, ''), 10);
+  if (/^\d+$/.test(num)) return parseInt(num, 10);
+  var g = parseFloat(num.replace(',', '.'));
+  return isNaN(g) ? null : g;
+}
+
+function pad2_(n) { return (n < 10 ? '0' : '') + n; }
+
+/** Returns "YYYY-MM-DD" or null. Accepts Date, Sheets serial numbers, "1 Nov 2026", "2026-11-01", "1/11/2026". */
+function parseDate_(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (Object.prototype.toString.call(v) === '[object Date]') {
+    if (isNaN(v.getTime())) return null;
+    var j = new Date(v.getTime() + CONFIG.TZ_OFFSET_HOURS * 3600000);
+    return j.getUTCFullYear() + '-' + pad2_(j.getUTCMonth() + 1) + '-' + pad2_(j.getUTCDate());
+  }
+  if (typeof v === 'number') {
+    if (v < 20000 || v > 80000) return null;
+    var d = new Date(Math.round((v - 25569) * 86400000));
+    return d.getUTCFullYear() + '-' + pad2_(d.getUTCMonth() + 1) + '-' + pad2_(d.getUTCDate());
+  }
+  var s = clean_(v);
+  var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return m[1] + '-' + pad2_(+m[2]) + '-' + pad2_(+m[3]);
+  m = s.match(/^(\d{1,2})[\s\-\/.]+([A-Za-z]+)[\s\-\/.,]+(\d{4})/);
+  if (m) {
+    var mon = MONTH_LOOKUP[m[2].toLowerCase()];
+    if (mon) return m[3] + '-' + pad2_(mon) + '-' + pad2_(+m[1]);
+  }
+  m = s.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/);
+  if (m && MONTH_LOOKUP[m[1].toLowerCase()]) return m[3] + '-' + pad2_(MONTH_LOOKUP[m[1].toLowerCase()]) + '-' + pad2_(+m[2]);
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (m) return m[3] + '-' + pad2_(+m[2]) + '-' + pad2_(+m[1]);
+  return null;
+}
+
+function platformFromUrl_(url) {
+  var u = String(url || '').toLowerCase();
+  if (u.indexOf('instagram.com') >= 0) return 'IG';
+  if (u.indexOf('youtu') >= 0) return 'YT';
+  if (u.indexOf('tiktok.com') >= 0) return 'TT';
+  return null;
+}
+
+function creatorFromText_(s) {
+  var t = String(s || '');
+  if (/dedy/i.test(t)) return 'DEDY';
+  if (/anya|malaika/i.test(t)) return 'ANYA';
+  return null;
+}
+
+/** CHANNEL like "Instagram Paman Dedy", "YouTube Anya", "Partner Channel (Paman Dedy)". */
+function parseChannel_(channel, profileLink, postLink) {
+  var c = String(channel || '');
+  var partner = /partner/i.test(c);
+  var creator = creatorFromText_(c);
+  var platform = null;
+  if (/instagram|\bIG\b/i.test(c)) platform = 'IG';
+  else if (/youtube|\bYT\b/i.test(c)) platform = 'YT';
+  else if (/tiktok|\bTT\b/i.test(c)) platform = 'TT';
+  var linkPlatform = platformFromUrl_(postLink) || platformFromUrl_(profileLink);
+  if (!creator && !partner) creator = creatorFromText_(profileLink);
+  if (partner) {
+    return { creator: creator, platform: 'PARTNER', sub: platform || linkPlatform };
+  }
+  return { creator: creator, platform: platform || linkPlatform, sub: null };
+}
+
+function parseType_(v) {
+  var s = norm_(v);
+  if (!s) return 'OTHER';
+  if (s.indexOf('STOR') >= 0) return 'STORY';
+  if (s.indexOf('LIVE') >= 0) return 'LIVE';
+  if (s.indexOf('CAROUS') >= 0 || s.indexOf('KARUS') >= 0) return 'CAROUSEL';
+  if (s.indexOf('LONG') >= 0) return 'LONG_VIDEO';
+  if (s.indexOf('SHORT') >= 0 || s.indexOf('REEL') >= 0) return 'SHORT_VIDEO';
+  if (s.indexOf('PHOTO') >= 0 || s.indexOf('FOTO') >= 0 || s.indexOf('FEED') >= 0 || s.indexOf('IMAGE') >= 0 || s.indexOf('SINGLE') >= 0) return 'PHOTO';
+  return 'OTHER';
+}
+
+/** Maps tracker header cells -> column indexes. Tolerates header drift between months. */
+function mapTrackerHeader_(row) {
+  var idx = {};
+  function set(k, i) { if (idx[k] === undefined) idx[k] = i; }
+  for (var i = 0; i < row.length; i++) {
+    var n = norm_(row[i]);
+    if (!n) continue;
+    if (n.indexOf('COLLAB') === 0) set('collab', i);
+    else if (n.indexOf('POST DATE') >= 0 || n === 'DATE' || n === 'TANGGAL') set('date', i);
+    else if (n.indexOf('PROFILE') >= 0) set('profile', i);
+    else if (n.indexOf('FOLLOWER') >= 0 || n.indexOf('SUBSCRIBER') >= 0) set('followers', i);
+    else if (n === 'CHANNEL' || n.indexOf('CHANNEL') >= 0) set('channel', i);
+    else if (n.indexOf('POST TYPE') >= 0 || n === 'TYPE' || n === 'FORMAT') set('type', i);
+    else if (n.indexOf('POST LINK') >= 0 || n === 'LINK') set('link', i);
+    else if (n.indexOf('SCREENSHOT') >= 0) set('screenshot', i);
+    else if (n.indexOf('DESCRIPTION') >= 0 || n.indexOf('DESKRIPSI') >= 0) set('desc', i);
+    else if (n.indexOf('ENGAGEMENT RATE') >= 0) set('er', i);
+    else if (n.indexOf('STATUS') >= 0) set('status', i);
+    else if (n.indexOf('VIEW') >= 0) set('views', i);
+    else if (n.indexOf('LIKE') >= 0) set('likes', i);
+    else if (n.indexOf('COMMENT') >= 0 || n.indexOf('KOMEN') >= 0) set('comments', i);
+    else if (n.indexOf('SHARE') >= 0 || n.indexOf('REPOST') >= 0) set('shares', i);
+    else if (n.indexOf('SAVE') >= 0) set('saves', i);
+    else if (n.indexOf('SENTIMENT') >= 0 || n.indexOf('FEEDBACK') >= 0) set('sentiment', i);
+    else if (n.indexOf('KESIMPULAN') >= 0 || n.indexOf('CONCLUSION') >= 0) set('conclusion', i);
+  }
+  return idx;
+}
+
+function findTrackerHeader_(values) {
+  var max = Math.min(values.length, 8);
+  for (var r = 0; r < max; r++) {
+    var idx = mapTrackerHeader_(values[r] || []);
+    if (idx.date !== undefined && idx.channel !== undefined) return { row: r, idx: idx };
+  }
+  return null;
+}
+
+function cell_(row, i) {
+  if (i === undefined || !row) return '';
+  var v = row[i];
+  return v === undefined || v === null ? '' : v;
+}
+
+/** Parses one tracker tab into post objects. Internal fields start with "_" and are stripped before serving. */
+function parseTrackerValues_(values, ym) {
+  var h = findTrackerHeader_(values);
+  if (!h) return null;
+  var idx = h.idx;
+  var posts = [];
+  for (var r = h.row + 1; r < values.length; r++) {
+    var row = values[r] || [];
+    var channel = clean_(cell_(row, idx.channel));
+    var dateRaw = cell_(row, idx.date);
+    var desc = clean_(cell_(row, idx.desc));
+    if (!channel && !clean_(dateRaw) && !desc) continue;
+    if (!channel) continue;
+    var ch = parseChannel_(channel, cell_(row, idx.profile), cell_(row, idx.link));
+    var type = parseType_(cell_(row, idx.type));
+    var story = type === 'STORY';
+    var link = clean_(cell_(row, idx.link));
+    if (!/^https?:\/\//i.test(link)) link = '';
+    var metrics = {
+      views: story ? null : parseNum_(cell_(row, idx.views)),
+      likes: story ? null : parseNum_(cell_(row, idx.likes)),
+      comments: story ? null : parseNum_(cell_(row, idx.comments)),
+      shares: story ? null : parseNum_(cell_(row, idx.shares)),
+      saves: story ? null : parseNum_(cell_(row, idx.saves))
+    };
+    var anyEng = metrics.likes !== null || metrics.comments !== null || metrics.shares !== null || metrics.saves !== null;
+    var eng = (!story && anyEng) ? (metrics.likes || 0) + (metrics.comments || 0) + (metrics.shares || 0) + (metrics.saves || 0) : null;
+    var pending = !story && metrics.views === null && !anyEng;
+    var measurable = !story && metrics.views !== null && metrics.views > 0;
+    var er = (measurable && eng !== null) ? Math.round((eng / metrics.views) * 10000) / 100 : null;
+    var collab = clean_(cell_(row, idx.collab));
+    collab = isBlankish_(collab) ? null : collab.replace(/^COLLAB\s*POST\s*WITH\s*/i, '').replace(/^COLLABPOST\s*WITH\s*/i, '');
+    var statusRaw = norm_(cell_(row, idx.status));
+    posts.push({
+      id: ym + '-' + (r + 1),
+      date: parseDate_(dateRaw),
+      creator: ch.creator,
+      platform: ch.platform,
+      sub: ch.sub,
+      type: type,
+      paid: statusRaw.indexOf('PAID') >= 0 || statusRaw.indexOf('BOOST') >= 0 || statusRaw.indexOf('ADS') >= 0,
+      link: story ? null : (link || null),
+      desc: desc,
+      collab: collab,
+      followers: parseNum_(cell_(row, idx.followers)),
+      views: metrics.views,
+      likes: metrics.likes,
+      comments: metrics.comments,
+      shares: metrics.shares,
+      saves: metrics.saves,
+      eng: eng,
+      er: er,
+      pending: pending,
+      _measurable: measurable,
+      _sentiment: clean_(cell_(row, idx.sentiment)).slice(0, 400),
+      _conclusion: clean_(cell_(row, idx.conclusion)).slice(0, 400)
+    });
+  }
+  var totalsRow = h.row > 0 ? values[h.row - 1] : null;
+  var sheetTotals = null;
+  if (totalsRow) {
+    sheetTotals = {
+      views: parseNum_(cell_(totalsRow, idx.views)),
+      likes: parseNum_(cell_(totalsRow, idx.likes)),
+      comments: parseNum_(cell_(totalsRow, idx.comments)),
+      shares: parseNum_(cell_(totalsRow, idx.shares)),
+      saves: parseNum_(cell_(totalsRow, idx.saves))
+    };
+  }
+  return { posts: posts, sheetTotals: sheetTotals, headerRow: h.row };
+}
+
+/** Score used to pick the real tracker tab when a file has stale duplicates (e.g. "... September 2026 1"). */
+function scoreTrackerParse_(parsed) {
+  if (!parsed) return -1;
+  var measured = 0;
+  var links = 0;
+  parsed.posts.forEach(function (p) {
+    if (p._measurable) measured++;
+    if (p.link) links++;
+  });
+  return measured * 1e6 + links * 1e3 + parsed.posts.length;
+}
+
+function sumField_(posts, f) {
+  var has = false;
+  var total = 0;
+  posts.forEach(function (p) {
+    if (p[f] !== null && p[f] !== undefined) { has = true; total += p[f]; }
+  });
+  return has ? total : null;
+}
+
+function mean_(arr) {
+  if (!arr.length) return null;
+  var s = 0;
+  arr.forEach(function (x) { s += x; });
+  return s / arr.length;
+}
+
+function round2_(x) { return x === null || x === undefined ? null : Math.round(x * 100) / 100; }
+
+function metricsFor_(posts) {
+  var nonStory = posts.filter(function (p) { return p.type !== 'STORY'; });
+  var measured = nonStory.filter(function (p) { return p._measurable; });
+  var organicMeasured = measured.filter(function (p) { return !p.paid && p.er !== null; });
+  var erBase = organicMeasured.length ? organicMeasured : measured.filter(function (p) { return p.er !== null; });
+  var mViews = sumField_(measured, 'views');
+  var mEng = sumField_(measured, 'eng');
+  return {
+    contents: nonStory.length,
+    stories: posts.length - nonStory.length,
+    measured: measured.length,
+    pending: nonStory.filter(function (p) { return p.pending; }).length,
+    paid: nonStory.filter(function (p) { return p.paid; }).length,
+    views: sumField_(nonStory, 'views'),
+    likes: sumField_(nonStory, 'likes'),
+    comments: sumField_(nonStory, 'comments'),
+    shares: sumField_(nonStory, 'shares'),
+    saves: sumField_(nonStory, 'saves'),
+    engagements: sumField_(nonStory, 'eng'),
+    avgEr: round2_(mean_(erBase.map(function (p) { return p.er; }))),
+    overallEr: (mViews && mEng !== null) ? round2_(mEng / mViews * 100) : null
+  };
+}
+
+function countTypes_(posts) {
+  var c = {};
+  posts.forEach(function (p) { c[p.type] = (c[p.type] || 0) + 1; });
+  return c;
+}
+
+/** Percentile rank (0..1) of each post for a numeric field, ties averaged. */
+function percentiles_(pool, field) {
+  var out = {};
+  var n = pool.length;
+  if (n === 1) { out[pool[0].id] = 0.5; return out; }
+  var sorted = pool.slice().sort(function (a, b) { return (a[field] || 0) - (b[field] || 0); });
+  var i = 0;
+  while (i < n) {
+    var j = i;
+    while (j + 1 < n && (sorted[j + 1][field] || 0) === (sorted[i][field] || 0)) j++;
+    var rank = ((i + j) / 2) / (n - 1);
+    for (var k = i; k <= j; k++) out[sorted[k].id] = rank;
+    i = j + 1;
+  }
+  return out;
+}
+
+/**
+ * Top 3 = ER above the platform's average ER, ranked by high views + high engagement.
+ * Bottom 3 = ER below the average, ranked by low views + low engagement.
+ * The two sets can never overlap (strictly above vs strictly below the average).
+ * Average ER = mean ER of organic measurable posts (paid boosts don't distort the benchmark).
+ */
+function rankPlatform_(posts) {
+  var pool = posts.filter(function (p) { return p.type !== 'STORY' && p._measurable && p.er !== null; });
+  var organic = pool.filter(function (p) { return !p.paid; });
+  var base = organic.length ? organic : pool;
+  var avgEr = mean_(base.map(function (p) { return p.er; }));
+  if (pool.length < 2) return { avgEr: round2_(avgEr), poolSize: pool.length, top: [], bottom: [] };
+  var vp = percentiles_(pool, 'views');
+  var ep = percentiles_(pool, 'eng');
+  function score(p) { return (vp[p.id] + ep[p.id]) / 2; }
+  var top = pool.filter(function (p) { return p.er > avgEr; })
+    .sort(function (a, b) { return score(b) - score(a) || b.er - a.er; }).slice(0, 3);
+  var bottom = pool.filter(function (p) { return p.er < avgEr; })
+    .sort(function (a, b) { return score(a) - score(b) || a.er - b.er; }).slice(0, 3);
+  return {
+    avgEr: round2_(avgEr),
+    poolSize: pool.length,
+    top: top.map(function (p) { return p.id; }),
+    bottom: bottom.map(function (p) { return p.id; })
+  };
+}
+
+function followersFor_(posts) {
+  var withF = posts.filter(function (p) { return p.followers !== null && p.date; })
+    .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+  if (!withF.length) return null;
+  return { start: withF[0].followers, end: withF[withF.length - 1].followers };
+}
+
+function monthLabel_(ym, lang) {
+  var y = ym.slice(0, 4);
+  var m = parseInt(ym.slice(4, 6), 10) - 1;
+  return (lang === 'en' ? MONTH_EN[m] : MONTH_ID[m]) + ' ' + y;
+}
+
+/** Builds the deterministic month model (everything except AI text). */
+function buildMonthModel_(ym, posts, meta) {
+  var own = posts.filter(function (p) { return p.creator && p.platform && p.platform !== 'PARTNER'; });
+  var creators = CREATORS.map(function (key) {
+    var mine = posts.filter(function (p) { return p.creator === key; });
+    var mineOwn = mine.filter(function (p) { return p.platform !== 'PARTNER'; });
+    var platforms = PLATFORMS.slice();
+    if (mine.some(function (p) { return p.platform === 'PARTNER'; })) platforms.push('PARTNER');
+    return {
+      key: key,
+      summary: null,
+      volume: {
+        total: countTypes_(mine),
+        byPlatform: platforms.map(function (pl) {
+          return { platform: pl, counts: countTypes_(mine.filter(function (p) { return p.platform === pl; })) };
+        })
+      },
+      metrics: {
+        total: metricsFor_(mineOwn),
+        byPlatform: platforms.map(function (pl) {
+          return { platform: pl, metrics: metricsFor_(mine.filter(function (p) { return p.platform === pl; })) };
+        })
+      },
+      rankings: PLATFORMS.map(function (pl) {
+        var r = rankPlatform_(mine.filter(function (p) { return p.platform === pl; }));
+        r.platform = pl;
+        return r;
+      }),
+      followers: PLATFORMS.map(function (pl) {
+        var f = followersFor_(mine.filter(function (p) { return p.platform === pl; }));
+        return { platform: pl, start: f ? f.start : null, end: f ? f.end : null };
+      })
+    };
+  });
+  var computedViews = sumField_(posts.filter(function (p) { return p.type !== 'STORY'; }), 'views');
+  var sheetViews = meta && meta.sheetTotals ? meta.sheetTotals.views : null;
+  return {
+    ok: true,
+    ym: ym,
+    labelId: monthLabel_(ym, 'id'),
+    labelEn: monthLabel_(ym, 'en'),
+    sheetUrl: meta ? meta.sheetUrl : null,
+    fileName: meta ? meta.fileName : null,
+    sourceUpdatedAt: meta ? meta.sourceUpdatedAt : null,
+    generatedAt: null,
+    summary: null,
+    totals: metricsFor_(own),
+    creators: creators,
+    posts: posts.filter(function (p) { return p.creator; }),
+    unassigned: posts.filter(function (p) { return !p.creator; }),
+    insights: [],
+    check: {
+      sheetViews: sheetViews,
+      computedViews: computedViews,
+      match: (sheetViews === null || sheetViews === undefined) ? null : Math.abs((computedViews || 0) - sheetViews) < 1
+    }
+  };
+}
+
+/** Removes internal "_" fields before serving to the app. */
+function publicPost_(p) {
+  var o = {};
+  Object.keys(p).forEach(function (k) { if (k.charAt(0) !== '_') o[k] = p[k]; });
+  return o;
+}
+
+function publicMonth_(model) {
+  var copy = JSON.parse(JSON.stringify(model));
+  copy.posts = model.posts.map(publicPost_);
+  copy.unassigned = model.unassigned.map(publicPost_);
+  return copy;
+}
+
+function postById_(model, id) {
+  for (var i = 0; i < model.posts.length; i++) if (model.posts[i].id === id) return model.posts[i];
+  return null;
+}
+
+function compactAiPost_(p, avgEr) {
+  return {
+    postId: p.id, platform: p.platform, type: p.type, date: p.date, paid: p.paid,
+    views: p.views, likes: p.likes, comments: p.comments, sharesReposts: p.shares, saves: p.saves,
+    engagementRatePct: p.er, platformAverageErPct: avgEr,
+    description: (p.desc || '').slice(0, 400),
+    collab: p.collab || undefined,
+    teamSentimentNote: p._sentiment || undefined,
+    teamConclusion: p._conclusion || undefined
+  };
+}
+
+/** Compact AI input for ONE creator (keeps each Gemini call short: Apps Script cuts requests at ~60 s). */
+function buildCreatorAiInput_(model, key, includeHome) {
+  var c = null;
+  model.creators.forEach(function (x) { if (x.key === key) c = x; });
+  var top = [];
+  var bottom = [];
+  c.rankings.forEach(function (r) {
+    r.top.forEach(function (id) { var p = postById_(model, id); if (p) top.push(compactAiPost_(p, r.avgEr)); });
+    r.bottom.forEach(function (id) { var p = postById_(model, id); if (p) bottom.push(compactAiPost_(p, r.avgEr)); });
+  });
+  var sample = model.posts.filter(function (p) { return p.creator === key && p.type !== 'STORY'; })
+    .slice(0, 25).map(function (p) { return p.platform + ' ' + p.type + ': ' + (p.desc || '').slice(0, 140); });
+  var input = {
+    month: model.labelEn,
+    creator: {
+      key: key,
+      name: CREATOR_NAMES[key],
+      contentCountByType: c.volume.total,
+      totalsOwnChannels: c.metrics.total,
+      perPlatform: c.metrics.byPlatform.map(function (b) { return { platform: b.platform, metrics: b.metrics }; }),
+      followers: c.followers,
+      topPosts: top,
+      bottomPosts: bottom,
+      sampleOfPublishedContent: sample
+    }
+  };
+  if (includeHome) {
+    input.bothCreatorsForHomeSummary = model.creators.map(function (x) {
+      return { key: x.key, name: CREATOR_NAMES[x.key], contentCountByType: x.volume.total, totalsOwnChannels: x.metrics.total };
+    });
+    input.combinedTotals = model.totals;
+  }
+  return input;
+}
+
+function biSchema_() {
+  return { type: 'OBJECT', properties: { id: { type: 'STRING' }, en: { type: 'STRING' } }, required: ['id', 'en'] };
+}
+
+function creatorAiSchema_(includeHome) {
+  var props = {
+    creatorSummary: biSchema_(),
+    insights: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: { postId: { type: 'STRING' }, what: biSchema_(), why: biSchema_(), tip: biSchema_() },
+        required: ['postId', 'what', 'why', 'tip']
+      }
+    }
+  };
+  var req = ['creatorSummary', 'insights'];
+  if (includeHome) { props.homeSummary = biSchema_(); req.push('homeSummary'); }
+  return { type: 'OBJECT', properties: props, required: req };
+}
+
+function creatorAiPrompt_(input, includeHome) {
+  var lines = [
+    'You are a social media performance analyst at the agency PUJAKARYA. You write for the clients themselves:',
+    '- Dedy Irvan ("Paman Dedy"), an Indonesian tech reviewer (YouTube, Instagram, TikTok).',
+    '- Anya ("Malaika Gallery"), a young Indonesian illustrator/artist (YouTube, Instagram, TikTok).',
+    'Write every text twice: natural Bahasa Indonesia in "id" and natural English in "en". Clear, warm, professional. No emojis, no hype. Keep each text short.',
+    'Rules:',
+    '- Use ONLY numbers that appear in the data, copied exactly. Never invent, estimate or recompute numbers. Qualitative wording is preferred.',
+    '- Engagement rate (ER) = (likes + comments + shares/reposts + saves) / views. YouTube has no share/save data, so judge YouTube posts only against YouTube.',
+    '- Instagram/TikTok Stories are counted as content but have no metrics; do not discuss story metrics.',
+    '- If posts still have pending metrics (pending > 0), mention that metrics are still being filled in by the team.',
+    'Tasks:',
+    '1) creatorSummary: 2-3 sentences about ' + input.creator.name + ' this month across YouTube, Instagram and TikTok.'
+  ];
+  if (includeHome) lines.push('2) homeSummary: 2-3 sentences with the key highlights of the month across BOTH creators (use bothCreatorsForHomeSummary and combinedTotals).');
+  lines.push(
+    (includeHome ? '3' : '2') + ') insights: one item for EVERY post in topPosts and bottomPosts (use its postId).',
+    '   what = 1 sentence on what the content is about (from its description).',
+    '   why = 1 sentence on why it performed above (top) or below (bottom) that platform\'s average.',
+    '   tip = 1 sentence: for top posts how to replicate the success; for bottom posts how to improve next time.',
+    'DATA (JSON):',
+    JSON.stringify(input)
+  );
+  return lines.join('\n');
+}
+
+/** Applies per-creator AI output to the month model, validating post ids. aiByKey = { DEDY: {...}, ANYA: {...} } */
+function applyMonthAi_(model, aiByKey) {
+  aiByKey = aiByKey || {};
+  var wanted = {};
+  model.creators.forEach(function (c) {
+    c.rankings.forEach(function (r) { r.top.concat(r.bottom).forEach(function (id) { wanted[id] = c.key; }); });
+  });
+  var insights = [];
+  model.creators.forEach(function (c) {
+    var ai = aiByKey[c.key];
+    c.summary = ai && ai.creatorSummary ? ai.creatorSummary : null;
+    if (ai && ai.homeSummary) model.summary = ai.homeSummary;
+    ((ai && ai.insights) || []).forEach(function (x) { if (x && wanted[x.postId] === c.key) insights.push(x); });
+  });
+  model.insights = insights;
+  return model;
+}
+
+/* ---------- Content Ideas (pure) ---------- */
+
+function ideaFileMeta_(name, createdYm) {
+  var creators = [];
+  if (/dedy/i.test(name)) creators.push('DEDY');
+  if (/anya|malaika/i.test(name)) creators.push('ANYA');
+  var ym = null;
+  var m = name.match(/([A-Za-z]+)[\s_\-]+(\d{4})/g);
+  if (m) {
+    for (var i = 0; i < m.length && !ym; i++) {
+      var mm = m[i].match(/([A-Za-z]+)[\s_\-]+(\d{4})/);
+      var mon = MONTH_LOOKUP[mm[1].toLowerCase()];
+      if (mon) ym = mm[2] + pad2_(mon);
+    }
+  }
+  return { creators: creators, ym: ym || createdYm };
+}
+
+function ideaTabEligible_(title, fileCreators) {
+  var t = String(title || '');
+  if (/^copy of/i.test(t)) return null;
+  if (!/idea|ideation|ide konten/i.test(t)) return null;
+  if (/kpi|monitor|progress|arsip|archive|summary|dashboard|board|triage|backlog|guide|review/i.test(t)) return null;
+  var c = creatorFromText_(t) || (fileCreators.length === 1 ? fileCreators[0] : null);
+  if (!c || fileCreators.indexOf(c) < 0) return null;
+  return c;
+}
+
+function mapIdeaHeader_(row) {
+  var idx = {};
+  function set(k, i) { if (idx[k] === undefined) idx[k] = i; }
+  for (var i = 0; i < row.length; i++) {
+    var n = norm_(row[i]);
+    if (!n) continue;
+    if (/^NO\.?$/.test(n)) set('no', i);
+    else if (/JUDUL|WORKING TITLE|^TITLE/.test(n)) set('title', i);
+    else if (/RUBRI|SERIES|CATEGORY|KATEGORI/.test(n)) set('rubric', i);
+    else if (/^FORMAT/.test(n)) set('format', i);
+    else if (/ANGLE|HOOK/.test(n)) set('angle', i);
+    else if (/^STATUS$/.test(n)) set('status', i);
+    else if (/HASIL|EVALUATION|LINK TAYANG|RESULT/.test(n)) set('hasil', i);
+    else if (/CATATAN|NOTES/.test(n)) set('notes', i);
+  }
+  return idx;
+}
+
+function classifySheetStatus_(status, hasil) {
+  var s = (String(status || '') + ' ' + String(hasil || '')).toLowerCase();
+  if (/ditolak|rejected|dibatalkan|cancel+ed|\bdrop(ped)?\b/.test(s)) return 'REJECTED';
+  if (/penyesuaian|adjusted|overhaul|reversed|dibalik|disesuaikan|adapted|pivoted/.test(s)) return 'ADAPTED';
+  if (/akurat sesuai|accurately aligned|sudah tayang|dipublikasi|published|tervalidasi|validated|dieksekusi|executed/.test(s)) return 'PUBLISHED';
+  return 'PENDING';
+}
+
+function normTitle_(t) {
+  return String(t || '').toLowerCase().replace(/[^a-z0-9À-ɏ]+/g, ' ').trim();
+}
+
+function parseIdeaValues_(values, creator, ym, source) {
+  var max = Math.min(values.length, 10);
+  var header = null;
+  for (var r = 0; r < max; r++) {
+    var idx = mapIdeaHeader_(values[r] || []);
+    if (idx.title !== undefined) { header = { row: r, idx: idx }; break; }
+  }
+  if (!header) return [];
+  var out = [];
+  for (var i = header.row + 1; i < values.length; i++) {
+    var row = values[i] || [];
+    var title = clean_(cell_(row, header.idx.title));
+    if (!title || title.length < 4) continue;
+    var status = clean_(cell_(row, header.idx.status));
+    var hasil = clean_(cell_(row, header.idx.hasil));
+    out.push({
+      creator: creator,
+      proposedYm: ym,
+      title: title,
+      rubric: clean_(cell_(row, header.idx.rubric)) || null,
+      format: clean_(cell_(row, header.idx.format)) || null,
+      angle: clean_(cell_(row, header.idx.angle)).slice(0, 400) || null,
+      sheetStatus: status || null,
+      sheetResult: hasil.slice(0, 500) || null,
+      sheetClass: classifySheetStatus_(status, hasil),
+      source: source.name,
+      sourceUrl: source.url
+    });
+  }
+  return out;
+}
+
+var CLASS_RANK_ = { PUBLISHED: 3, ADAPTED: 3, REJECTED: 2, PENDING: 1 };
+
+/** Merges copies of the same idea across files/tabs: earliest proposed month wins, most advanced status wins. */
+function dedupeIdeas_(ideas) {
+  var map = {};
+  var order = [];
+  ideas.forEach(function (it) {
+    var key = it.creator + '|' + normTitle_(it.title);
+    var cur = map[key];
+    if (!cur) { map[key] = it; order.push(key); return; }
+    var merged = cur;
+    if (it.proposedYm && (!cur.proposedYm || it.proposedYm < cur.proposedYm)) {
+      merged = JSON.parse(JSON.stringify(it));
+      merged.sheetStatus = cur.sheetStatus; merged.sheetResult = cur.sheetResult; merged.sheetClass = cur.sheetClass;
+    }
+    var best = (CLASS_RANK_[it.sheetClass] > CLASS_RANK_[merged.sheetClass]) ? it : merged;
+    merged.sheetStatus = best.sheetStatus; merged.sheetResult = best.sheetResult; merged.sheetClass = best.sheetClass;
+    map[key] = merged;
+  });
+  return order.map(function (k) {
+    var it = map[k];
+    it.id = 'I' + simpleHash_(k);
+    return it;
+  });
+}
+
+function simpleHash_(s) {
+  var h1 = 0x811c9dc5;
+  for (var i = 0; i < s.length; i++) {
+    h1 ^= s.charCodeAt(i);
+    h1 = (h1 * 0x01000193) >>> 0;
+  }
+  return ('0000000' + h1.toString(16)).slice(-8);
+}
+
+/** Groups cross-posted content (same creator, same date, same description) for idea matching. */
+function buildContentGroups_(posts) {
+  var map = {};
+  var list = [];
+  posts.forEach(function (p) {
+    if (!p.creator) return;
+    var key = p.creator + '|' + (p.date || '') + '|' + normTitle_(p.desc).slice(0, 90);
+    var g = map[key];
+    if (!g) {
+      g = { gid: 'G' + simpleHash_(key), creator: p.creator, date: p.date, ym: p.id.slice(0, 6), types: [], platforms: [], desc: (p.desc || '').slice(0, 170), links: [] };
+      map[key] = g;
+      list.push(g);
+    }
+    if (g.types.indexOf(p.type) < 0) g.types.push(p.type);
+    var pl = p.platform === 'PARTNER' ? (p.sub || 'PARTNER') : p.platform;
+    if (g.platforms.indexOf(pl) < 0) g.platforms.push(pl);
+    if (p.link) g.links.push({ platform: pl, url: p.link });
+  });
+  return list;
+}
+
+function ideasMatchSchema_() {
+  return {
+    type: 'OBJECT',
+    properties: {
+      matches: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            ideaId: { type: 'STRING' },
+            status: { type: 'STRING', enum: ['PUBLISHED', 'ADAPTED', 'PENDING'] },
+            matchedGroupIds: { type: 'ARRAY', items: { type: 'STRING' } },
+            note: biSchema_()
+          },
+          required: ['ideaId', 'status', 'matchedGroupIds', 'note']
+        }
+      }
+    },
+    required: ['matches']
+  };
+}
+
+function ideasMatchPrompt_(creator, ideas, groups) {
+  return [
+    'You match proposed content ideas for ' + CREATOR_NAMES[creator] + ' with content that was actually published.',
+    'For EACH idea return:',
+    '- status: PUBLISHED if a published item executes the idea essentially as proposed; ADAPTED if it was published with a changed angle, product, format or scope; PENDING if no published item matches. Never reject an idea.',
+    '- matchedGroupIds: ids of the matching published items (empty for PENDING). Only use items dated in or after the idea\'s proposedMonth.',
+    '- note: 1-2 sentences in Bahasa Indonesia ("id") and English ("en"): what was published and how it differs, or that it has not been executed yet.',
+    'The team\'s own sheet status/result for an idea is a strong hint: if the team says it was executed, find the item(s) it refers to.',
+    'An idea may be executed in a later month than proposed (e.g. proposed October, published November).',
+    'IDEAS (JSON):',
+    JSON.stringify(ideas.map(function (it) {
+      return { ideaId: it.id, proposedMonth: it.proposedYm, title: it.title, rubric: it.rubric, format: it.format, angle: it.angle, teamStatus: it.sheetStatus, teamResult: it.sheetResult };
+    })),
+    'PUBLISHED ITEMS (JSON; types/platforms of cross-posts are merged):',
+    JSON.stringify(groups.map(function (g) {
+      return { id: g.gid, date: g.date, types: g.types.join('/'), platforms: g.platforms.join('/'), description: g.desc };
+    }))
+  ].join('\n');
+}
+
+/** Final status rules: never auto-reject; trust the team's executed/rejected marks. */
+function resolveIdea_(idea, match, groupsById) {
+  var groups = [];
+  if (match && match.matchedGroupIds) {
+    match.matchedGroupIds.forEach(function (gid) { if (groupsById[gid]) groups.push(groupsById[gid]); });
+  }
+  var status;
+  if (idea.sheetClass === 'REJECTED') status = 'REJECTED';
+  else if (idea.sheetClass === 'PUBLISHED' || idea.sheetClass === 'ADAPTED') status = idea.sheetClass;
+  else if (match && (match.status === 'PUBLISHED' || match.status === 'ADAPTED') && groups.length) status = match.status;
+  else status = 'PENDING';
+  if (status === 'PENDING' || status === 'REJECTED') groups = [];
+  var links = [];
+  var executedYm = null;
+  groups.forEach(function (g) {
+    if (!executedYm || g.ym < executedYm) executedYm = g.ym;
+    g.links.forEach(function (l) {
+      if (!links.some(function (x) { return x.url === l.url; })) links.push(l);
+    });
+  });
+  var note = (match && match.note && match.note.id) ? match.note : null;
+  if (!note && idea.sheetResult) note = { id: idea.sheetResult, en: idea.sheetResult };
+  return {
+    id: idea.id,
+    creator: idea.creator,
+    proposedYm: idea.proposedYm,
+    title: idea.title,
+    rubric: idea.rubric,
+    format: idea.format,
+    angle: idea.angle,
+    sheetStatus: idea.sheetStatus,
+    status: status,
+    executedYm: executedYm,
+    links: links.slice(0, 6),
+    note: note,
+    source: idea.source,
+    sourceUrl: idea.sourceUrl
+  };
+}
+
+/* ---------- Time helpers (pure) ---------- */
+
+function jakartaParts_(date) {
+  var j = new Date(date.getTime() + CONFIG.TZ_OFFSET_HOURS * 3600000);
+  return { y: j.getUTCFullYear(), m: j.getUTCMonth() + 1, d: j.getUTCDate(), h: j.getUTCHours(), min: j.getUTCMinutes(), dow: j.getUTCDay() };
+}
+
+function jakartaDateKey_(date) {
+  var p = jakartaParts_(date);
+  return p.y + '-' + pad2_(p.m) + '-' + pad2_(p.d);
+}
+
+function jakartaYm_(date) {
+  var p = jakartaParts_(date);
+  return p.y + pad2_(p.m);
+}
+
+function isoJakarta_(date) {
+  if (!date) return null;
+  var p = jakartaParts_(date);
+  var j = new Date(date.getTime() + CONFIG.TZ_OFFSET_HOURS * 3600000);
+  return p.y + '-' + pad2_(p.m) + '-' + pad2_(p.d) + 'T' + pad2_(p.h) + ':' + pad2_(p.min) + ':' + pad2_(j.getUTCSeconds()) + '+07:00';
+}
+
+function nextAutoRun_(now) {
+  var p = jakartaParts_(now);
+  var daysAhead = (CONFIG.AUTO_WEEKDAY - p.dow + 7) % 7;
+  if (daysAhead === 0 && (p.h > CONFIG.AUTO_HOUR || (p.h === CONFIG.AUTO_HOUR && p.min >= 30))) daysAhead = 7;
+  var base = Date.UTC(p.y, p.m - 1, p.d, CONFIG.AUTO_HOUR - CONFIG.TZ_OFFSET_HOURS, 0, 0);
+  return new Date(base + daysAhead * 86400000);
+}
+
+/* =====================================================================================
+ * 2. APPS SCRIPT SERVICES: storage, sheets, Gemini
+ * ===================================================================================== */
+
+function props_() { return PropertiesService.getScriptProperties(); }
+
+function getJsonProp_(key, fallback) {
+  var v = props_().getProperty(key);
+  if (!v) return fallback;
+  try { return JSON.parse(v); } catch (e) { return fallback; }
+}
+
+function setJsonProp_(key, obj) {
+  if (obj === null || obj === undefined) props_().deleteProperty(key);
+  else props_().setProperty(key, JSON.stringify(obj));
+}
+
+function folderId_(kind) {
+  var prop = kind + '_FOLDER_ID';
+  var id = props_().getProperty(prop);
+  if (id) return id;
+  var it = DriveApp.getFoldersByName(FOLDER_NAMES[kind]);
+  if (!it.hasNext()) throw new Error('Folder "' + FOLDER_NAMES[kind] + '" not found in Drive. Set the script property ' + prop + '.');
+  id = it.next().getId();
+  props_().setProperty(prop, id);
+  return id;
+}
+
+function dataFolder_() {
+  var id = props_().getProperty('DATA_FOLDER_ID');
+  if (id) {
+    try { return DriveApp.getFolderById(id); } catch (e) { /* recreate below */ }
+  }
+  var f = DriveApp.createFolder(CONFIG.DATA_FOLDER_NAME);
+  props_().setProperty('DATA_FOLDER_ID', f.getId());
+  return f;
+}
+
+var FILE_CACHE_ = {};
+
+function dataFile_(name) {
+  if (FILE_CACHE_[name]) return FILE_CACHE_[name];
+  var it = dataFolder_().getFilesByName(name);
+  if (it.hasNext()) { FILE_CACHE_[name] = it.next(); return FILE_CACHE_[name]; }
+  return null;
+}
+
+function readData_(name, fallback) {
+  var f = dataFile_(name);
+  if (!f) return fallback;
+  try { return JSON.parse(f.getBlob().getDataAsString('UTF-8')); } catch (e) { return fallback; }
+}
+
+function readDataRaw_(name) {
+  var f = dataFile_(name);
+  return f ? f.getBlob().getDataAsString('UTF-8') : null;
+}
+
+function writeData_(name, obj) {
+  var s = JSON.stringify(obj);
+  var f = dataFile_(name);
+  if (f) f.setContent(s);
+  else FILE_CACHE_[name] = dataFolder_().createFile(name, s, 'application/json');
+}
+
+function listSpreadsheets_(folderId) {
+  var out = [];
+  var it = DriveApp.getFolderById(folderId).getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    if (f.getMimeType() !== MimeType.GOOGLE_SHEETS) continue;
+    out.push({
+      id: f.getId(),
+      name: f.getName(),
+      url: 'https://docs.google.com/spreadsheets/d/' + f.getId() + '/edit',
+      updated: f.getLastUpdated(),
+      created: f.getDateCreated()
+    });
+  }
+  return out;
+}
+
+function sheetTabs_(spreadsheetId) {
+  if (typeof Sheets !== 'undefined') {
+    var meta = Sheets.Spreadsheets.get(spreadsheetId, { fields: 'sheets.properties(title,sheetType,gridProperties(rowCount,columnCount))' });
+    return (meta.sheets || []).filter(function (s) {
+      return s.properties && s.properties.gridProperties && (!s.properties.sheetType || s.properties.sheetType === 'GRID');
+    }).map(function (s) { return s.properties.title; });
+  }
+  return SpreadsheetApp.openById(spreadsheetId).getSheets().map(function (sh) { return sh.getName(); });
+}
+
+function sheetValues_(spreadsheetId, titles) {
+  var out = {};
+  if (!titles.length) return out;
+  if (typeof Sheets !== 'undefined') {
+    var ranges = titles.map(function (t) { return "'" + t.replace(/'/g, "''") + "'"; });
+    var res = Sheets.Spreadsheets.Values.batchGet(spreadsheetId, {
+      ranges: ranges, valueRenderOption: 'UNFORMATTED_VALUE', dateTimeRenderOption: 'FORMATTED_STRING'
+    });
+    (res.valueRanges || []).forEach(function (vr, i) { out[titles[i]] = vr.values || []; });
+    return out;
+  }
+  var ss = SpreadsheetApp.openById(spreadsheetId);
+  titles.forEach(function (t) {
+    var sh = ss.getSheetByName(t);
+    out[t] = sh ? sh.getDataRange().getDisplayValues() : [];
+  });
+  return out;
+}
+
+/* ---------- Gemini ---------- */
+
+var LAST_GEMINI_CALL_ = 0;
+var GEMINI_CALLS_ = 0;
+
+function geminiKey_() { return props_().getProperty('GEMINI_API_KEY'); }
+
+function versionTuple_(name) {
+  var m = String(name).match(/gemini-(\d+)(?:\.(\d+))?/);
+  return m ? [parseInt(m[1], 10), parseInt(m[2] || '0', 10)] : [0, 0];
+}
+
+function discoverModels_(key) {
+  var cached = getJsonProp_('MODEL_CACHE', null);
+  if (cached && cached.at && (Date.now() - cached.at) < 7 * 86400000 && cached.list && cached.list.length) return cached.list;
+  var list = [];
+  try {
+    var res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {
+      headers: { 'x-goog-api-key': key }, muteHttpExceptions: true
+    });
+    if (res.getResponseCode() === 200) {
+      var models = JSON.parse(res.getContentText()).models || [];
+      list = models.filter(function (m) {
+        var n = String(m.name || '');
+        return /gemini-[\d.]+-flash/.test(n) &&
+          (m.supportedGenerationMethods || []).indexOf('generateContent') >= 0 &&
+          !/lite|image|tts|audio|live|embedding|exp|preview|latest|native|thinking|robotics|computer/.test(n);
+      }).map(function (m) { return String(m.name).replace(/^models\//, ''); });
+      list.sort(function (a, b) {
+        var va = versionTuple_(a), vb = versionTuple_(b);
+        return (vb[0] - va[0]) || (vb[1] - va[1]);
+      });
+    }
+  } catch (e) { /* ignore — fall back to aliases */ }
+  setJsonProp_('MODEL_CACHE', { at: Date.now(), list: list.slice(0, 4) });
+  return list.slice(0, 4);
+}
+
+function candidateModels_(key) {
+  var out = [];
+  function add(m) { if (m && out.indexOf(m) < 0) out.push(m); }
+  add(props_().getProperty('GEMINI_MODEL'));
+  add(props_().getProperty('WORKING_MODEL'));
+  discoverModels_(key).forEach(add);
+  add('gemini-flash-latest');
+  add('gemini-2.5-flash');
+  add('gemini-flash-lite-latest');
+  return out;
+}
+
+function pace_() {
+  var wait = CONFIG.GEMINI_MIN_INTERVAL_MS - (Date.now() - LAST_GEMINI_CALL_);
+  if (wait > 0) Utilities.sleep(wait);
+  LAST_GEMINI_CALL_ = Date.now();
+}
+
+function thinkingConfigFor_(model) {
+  var v = versionTuple_(model);
+  if (/latest/.test(model)) return null;
+  if (v[0] === 2 && v[1] === 5) return { thinkingBudget: 0 };
+  if (v[0] >= 3) return { thinkingLevel: 'low' };
+  return null;
+}
+
+function gemini_(prompt, schema) {
+  var key = geminiKey_();
+  if (!key) throw new Error('GEMINI_API_KEY is not set in Script Properties');
+  var models = candidateModels_(key);
+  var lastErr = 'no model';
+  for (var i = 0; i < models.length; i++) {
+    var model = models[i];
+    var thinking = thinkingConfigFor_(model);
+    for (var attempt = 0; attempt < 3; attempt++) {
+      pace_();
+      GEMINI_CALLS_++;
+      var gen = { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.4 };
+      if (thinking) gen.thinkingConfig = thinking;
+      var res;
+      try {
+        res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+          method: 'post',
+          contentType: 'application/json',
+          headers: { 'x-goog-api-key': key },
+          muteHttpExceptions: true,
+          payload: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gen })
+        });
+      } catch (e) {
+        lastErr = model + ': ' + (e && e.message ? e.message : e); // e.g. ~60 s UrlFetch timeout
+        break; // try the next (often faster) model
+      }
+      var code = res.getResponseCode();
+      var body = res.getContentText();
+      if (code === 200) {
+        try {
+          var data = JSON.parse(body);
+          var parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
+          var text = parts.filter(function (p) { return !p.thought && p.text; }).map(function (p) { return p.text; }).join('');
+          var parsed = JSON.parse(text);
+          props_().setProperty('WORKING_MODEL', model);
+          return parsed;
+        } catch (e2) {
+          lastErr = model + ': invalid JSON response';
+          continue;
+        }
+      }
+      lastErr = model + ' HTTP ' + code + ': ' + body.slice(0, 200);
+      if (code === 400 && thinking && /thinking/i.test(body)) { thinking = null; continue; }
+      if (code === 429 || code >= 500) { Utilities.sleep(15000); if (attempt >= 1) break; continue; }
+      break; // other 4xx -> next model
+    }
+  }
+  throw new Error('Gemini failed (' + lastErr + ')');
+}
+
+/* =====================================================================================
+ * 3. JOB RUNNER
+ * ===================================================================================== */
+
+function getJob_() { return getJsonProp_('JOB', null); }
+function saveJob_(job) { setJsonProp_('JOB', job); }
+
+function jobIsActive_(job) {
+  return !!job && (Date.now() - new Date(job.startedAtMs || 0).getTime()) < CONFIG.STALE_JOB_MS;
+}
+
+function enqueueJob_(trigger, force) {
+  var job = {
+    id: String(Date.now()),
+    trigger: trigger,
+    force: !!force,
+    startedAtMs: Date.now(),
+    steps: ['scan'],
+    stepIndex: 0,
+    notes: [],
+    errors: [],
+    aiCalls: 0,
+    stats: {}
+  };
+  saveJob_(job);
+  return job;
+}
+
+function deleteTriggers_(handler) {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === handler) ScriptApp.deleteTrigger(t);
+  });
+}
+
+function scheduleContinuation_(ms) {
+  deleteTriggers_('runJob');
+  ScriptApp.newTrigger('runJob').timeBased().after(ms || 60 * 1000).create();
+}
+
+function addNote_(job, s) { job.notes.push(String(s).slice(0, 140)); if (job.notes.length > 12) job.notes = job.notes.slice(-12); }
+function addError_(job, s) { job.errors.push(String(s).slice(0, 200)); if (job.errors.length > 8) job.errors = job.errors.slice(-8); }
+
+/** Entry point for the job runner (also used by continuation triggers). */
+function runJob() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return;
+  var start = Date.now();
+  var job = getJob_();
+  try {
+    if (!job) { deleteTriggers_('runJob'); return; }
+    while (job.stepIndex < job.steps.length) {
+      if (Date.now() - start > CONFIG.TIME_BUDGET_MS) { saveJob_(job); scheduleContinuation_(); return; }
+      var step = job.steps[job.stepIndex];
+      var done = runStep_(job, step, start);
+      if (done) job.stepIndex++;
+      saveJob_(job);
+      if (!done) { scheduleContinuation_(); return; }
+    }
+    finishJob_(job, null);
+  } catch (e) {
+    if (job) { addError_(job, e && e.message ? e.message : e); finishJob_(job, e); }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function runStep_(job, step, start) {
+  var before = GEMINI_CALLS_;
+  var done;
+  if (step === 'scan') done = stepScan_(job);
+  else if (step.indexOf('month:') === 0) done = stepMonth_(job, step.slice(6), start);
+  else if (step === 'ideas') done = stepIdeas_(job, start);
+  else if (step === 'index') done = stepIndex_(job);
+  else done = true;
+  job.aiCalls = (job.aiCalls || 0) + (GEMINI_CALLS_ - before);
+  return done;
+}
+
+function stepScan_(job) {
+  var state = readData_('state.json', { months: {}, ideasSig: null });
+  var files = listSpreadsheets_(folderId_('TRACKER'));
+  var byYm = {};
+  files.forEach(function (f) {
+    var m = f.name.match(/Campaign\s*Tracker\s*(\d{6})/i);
+    if (!m) return;
+    var ym = m[1];
+    if (!byYm[ym] || f.updated > byYm[ym].updated) byYm[ym] = f;
+  });
+  var yms = Object.keys(byYm).sort();
+  var trackers = {};
+  var steps = [];
+  yms.forEach(function (ym) {
+    var f = byYm[ym];
+    trackers[ym] = { id: f.id, name: f.name, url: f.url, updated: f.updated.getTime() };
+    var prev = state.months[ym];
+    var needs = job.force || !prev || prev.updated !== f.updated.getTime() || prev.parseVersion !== PARSE_VERSION ||
+      (prev.aiMissing && !!geminiKey_());
+    if (needs) steps.push('month:' + ym);
+  });
+  job.trackers = trackers;
+  job.stats.trackerFiles = yms.length;
+  job.steps = ['scan'].concat(steps, ['ideas', 'index']);
+  addNote_(job, 'scan:' + yms.length + ' trackers, ' + steps.length + ' to update');
+  return true;
+}
+
+function readTracker_(t, ym) {
+  var tabs = sheetTabs_(t.id);
+  var candidates = tabs.filter(function (title) { return /campaign\s*tracker/i.test(title) && !/^copy of/i.test(title); });
+  if (!candidates.length) candidates = tabs.filter(function (title) { return !/^copy of/i.test(title); });
+  var values = sheetValues_(t.id, candidates);
+  var best = null;
+  var bestScore = -1;
+  candidates.forEach(function (title) {
+    var parsed = parseTrackerValues_(values[title] || [], ym);
+    var sc = scoreTrackerParse_(parsed);
+    if (sc > bestScore) { bestScore = sc; best = parsed; if (best) best.tab = title; }
+  });
+  return best;
+}
+
+function stepMonth_(job, ym, start) {
+  var t = job.trackers[ym];
+  var state = readData_('state.json', { months: {} });
+  var parsed = readTracker_(t, ym);
+  if (!parsed) {
+    addError_(job, ym + ': header POST DATE/CHANNEL not found');
+    return true;
+  }
+  var model = buildMonthModel_(ym, parsed.posts, {
+    sheetUrl: t.url, fileName: t.name, sourceUpdatedAt: isoJakarta_(new Date(t.updated)), sheetTotals: parsed.sheetTotals
+  });
+  var cache = readData_('ai_' + ym + '.json', {}) || {};
+  var aiByKey = {};
+  var aiMissing = false;
+  var hashes = {};
+  for (var i = 0; i < CREATORS.length; i++) {
+    var key = CREATORS[i];
+    var includeHome = key === 'ANYA';
+    var input = buildCreatorAiInput_(model, key, includeHome);
+    var hash = simpleHash_(JSON.stringify(input));
+    hashes[key] = hash;
+    var cached = cache[key];
+    if (cached && cached.hash === hash && cached.ai) { aiByKey[key] = cached.ai; continue; }
+    if (!geminiKey_()) { aiMissing = true; if (cached && cached.ai) aiByKey[key] = cached.ai; continue; }
+    if (Date.now() - start > CONFIG.TIME_BUDGET_MS) {
+      writeData_('ai_' + ym + '.json', cache);
+      return false; // continue this month in the next execution (cached parts are reused)
+    }
+    try {
+      var ai = gemini_(creatorAiPrompt_(input, includeHome), creatorAiSchema_(includeHome));
+      cache[key] = { hash: hash, ai: ai, at: Date.now() };
+      writeData_('ai_' + ym + '.json', cache);
+      aiByKey[key] = ai;
+    } catch (e) {
+      aiMissing = true;
+      addError_(job, ym + ' AI ' + key + ': ' + e.message);
+      if (cached && cached.ai) aiByKey[key] = cached.ai; // keep older text rather than nothing
+    }
+  }
+  applyMonthAi_(model, aiByKey);
+  model.generatedAt = isoJakarta_(new Date());
+  writeData_('month_' + ym + '.json', publicMonth_(model));
+  writeData_('posts_' + ym + '.json', { posts: model.posts.map(publicPost_) });
+  state.months[ym] = {
+    updated: t.updated, parseVersion: PARSE_VERSION, aiMissing: aiMissing, hash: hashes,
+    tab: parsed.tab, posts: model.posts.length,
+    summary: {
+      contents: model.totals.contents, stories: model.totals.stories, measured: model.totals.measured, pending: model.totals.pending
+    },
+    check: model.check
+  };
+  writeData_('state.json', state);
+  job.stats.updatedMonths = (job.stats.updatedMonths || []).concat([ym]);
+  if (model.check.match === false) {
+    addNote_(job, ym + ' views check: sheet ' + model.check.sheetViews + ' vs computed ' + model.check.computedViews);
+  }
+  return true;
+}
+
+function collectIdeas_() {
+  var files = listSpreadsheets_(folderId_('IDEAS'));
+  var all = [];
+  var sources = 0;
+  files.forEach(function (f) {
+    if (/ideation pool/i.test(f.name)) return; // intentionally skipped
+    var meta = ideaFileMeta_(f.name, jakartaYm_(f.created));
+    if (!meta.creators.length) return;
+    var tabs = sheetTabs_(f.id);
+    var eligible = [];
+    tabs.forEach(function (title) {
+      var c = ideaTabEligible_(title, meta.creators);
+      if (c) eligible.push({ title: title, creator: c });
+    });
+    if (!eligible.length) return;
+    var values = sheetValues_(f.id, eligible.map(function (e) { return e.title; }));
+    eligible.forEach(function (e) {
+      var rows = parseIdeaValues_(values[e.title] || [], e.creator, meta.ym, { name: f.name, url: f.url });
+      if (rows.length) sources++;
+      all = all.concat(rows);
+    });
+  });
+  return { ideas: dedupeIdeas_(all), sources: sources, files: files.length };
+}
+
+function stepIdeas_(job, start) {
+  var work = readData_('ideas_work.json', null);
+  if (!work || work.jobId !== job.id) {
+    var collected = collectIdeas_();
+    var allPosts = [];
+    var state = readData_('state.json', { months: {} });
+    Object.keys(state.months).sort().forEach(function (ym) {
+      var pf = readData_('posts_' + ym + '.json', null);
+      if (pf && pf.posts) allPosts = allPosts.concat(pf.posts);
+    });
+    var groups = buildContentGroups_(allPosts);
+    var cache = readData_('ideas_cache.json', {});
+    var counts = { DEDY: 0, ANYA: 0 };
+    groups.forEach(function (g) { counts[g.creator] = (counts[g.creator] || 0) + 1; });
+    var queue = [];
+    collected.ideas.forEach(function (it) {
+      var c = cache[it.id];
+      var sig = simpleHash_([it.title, it.sheetStatus, it.sheetResult, it.proposedYm].join('|'));
+      var needs = !c || c.sig !== sig ||
+        (c.result && c.result.status === 'PENDING' && c.groupCount !== counts[it.creator]) ||
+        (c.result && (c.result.status === 'PUBLISHED' || c.result.status === 'ADAPTED') && !c.result.links.length && c.groupCount !== counts[it.creator]);
+      if (needs || job.force) queue.push(it.id);
+    });
+    work = { jobId: job.id, ideas: collected.ideas, groups: groups, counts: counts, queue: queue, sources: collected.sources, files: collected.files };
+    writeData_('ideas_work.json', work);
+    addNote_(job, 'ideas: ' + collected.ideas.length + ' found, ' + queue.length + ' to match');
+  }
+  var cacheNow = readData_('ideas_cache.json', {});
+  var byId = {};
+  work.ideas.forEach(function (it) { byId[it.id] = it; });
+  var groupsById = {};
+  work.groups.forEach(function (g) { groupsById[g.gid] = g; });
+  var hasKey = !!geminiKey_();
+  while (work.queue.length) {
+    if (Date.now() - start > CONFIG.TIME_BUDGET_MS - 30000) {
+      writeData_('ideas_work.json', work);
+      writeData_('ideas_cache.json', cacheNow);
+      return false;
+    }
+    var creator = byId[work.queue[0]].creator;
+    var ym = byId[work.queue[0]].proposedYm || '000000';
+    var chunk = [];
+    var rest = [];
+    work.queue.forEach(function (id) {
+      var it = byId[id];
+      if (chunk.length < CONFIG.IDEA_CHUNK && it.creator === creator && (it.proposedYm || '000000') === ym) chunk.push(it);
+      else rest.push(id);
+    });
+    var matches = {};
+    if (hasKey) {
+      var candidates = work.groups.filter(function (g) { return g.creator === creator && (!ym || ym === '000000' || g.ym >= ym); });
+      try {
+        var res = gemini_(ideasMatchPrompt_(creator, chunk, candidates), ideasMatchSchema_());
+        (res.matches || []).forEach(function (m) { matches[m.ideaId] = m; });
+      } catch (e) {
+        addError_(job, 'ideas AI: ' + e.message);
+        hasKey = false; // stop calling Gemini this run; fall back to sheet status
+      }
+    }
+    chunk.forEach(function (it) {
+      var sig = simpleHash_([it.title, it.sheetStatus, it.sheetResult, it.proposedYm].join('|'));
+      var result = resolveIdea_(it, matches[it.id] || null, groupsById);
+      var matched = !!matches[it.id];
+      cacheNow[it.id] = { sig: matched ? sig : 'retry', groupCount: work.counts[creator], result: result };
+    });
+    work.queue = rest;
+  }
+  writeData_('ideas_cache.json', cacheNow);
+  var final = work.ideas.map(function (it) {
+    var c = cacheNow[it.id];
+    return c && c.result ? mergeIdeaFresh_(it, c.result) : resolveIdea_(it, null, groupsById);
+  });
+  var counts = {};
+  final.forEach(function (x) {
+    var k = x.creator + ':' + x.status;
+    counts[k] = (counts[k] || 0) + 1;
+  });
+  writeData_('ideas.json', { ok: true, generatedAt: isoJakarta_(new Date()), ideas: final, counts: counts });
+  job.stats.ideas = final.length;
+  job.stats.ideaCounts = counts;
+  job.stats.ideaSources = work.sources;
+  return true;
+}
+
+/** Keeps cached AI match but refreshes sheet-derived fields (title edits, status changes are re-queued anyway). */
+function mergeIdeaFresh_(it, cached) {
+  var out = JSON.parse(JSON.stringify(cached));
+  out.title = it.title; out.rubric = it.rubric; out.format = it.format; out.angle = it.angle;
+  out.sheetStatus = it.sheetStatus; out.proposedYm = it.proposedYm; out.source = it.source; out.sourceUrl = it.sourceUrl;
+  if (it.sheetClass === 'REJECTED') { out.status = 'REJECTED'; out.links = []; out.executedYm = null; }
+  return out;
+}
+
+function stepIndex_(job) {
+  var state = readData_('state.json', { months: {} });
+  var months = Object.keys(state.months).sort().reverse().map(function (ym) {
+    var s = state.months[ym];
+    var t = (job.trackers || {})[ym] || {};
+    return {
+      ym: ym, labelId: monthLabel_(ym, 'id'), labelEn: monthLabel_(ym, 'en'),
+      sheetUrl: t.url || null, fileName: t.name || null,
+      contents: s.summary ? s.summary.contents : 0, stories: s.summary ? s.summary.stories : 0,
+      measured: s.summary ? s.summary.measured : 0, pending: s.summary ? s.summary.pending : 0,
+      updatedAt: t.updated ? isoJakarta_(new Date(t.updated)) : null
+    };
+  }).filter(function (m) { return !job.trackers || job.trackers[m.ym]; });
+  writeData_('index.json', {
+    engineVersion: ENGINE_VERSION,
+    generatedAt: isoJakarta_(new Date()),
+    latestYm: months.length ? months[0].ym : null,
+    months: months,
+    folders: {
+      trackers: 'https://drive.google.com/drive/folders/' + folderId_('TRACKER'),
+      ideas: 'https://drive.google.com/drive/folders/' + folderId_('IDEAS')
+    }
+  });
+  return true;
+}
+
+function finishJob_(job, err) {
+  var status = err ? 'FAILED' : (job.errors.length ? 'PARTIAL' : 'SUCCESS');
+  var entry = {
+    at: isoJakarta_(new Date()),
+    trigger: job.trigger,
+    status: status,
+    summary: buildLogSummary_(job, status),
+    errors: job.errors,
+    notes: job.notes,
+    aiCalls: job.aiCalls || 0
+  };
+  var log = readData_('log.json', { entries: [] });
+  log.entries.unshift(entry);
+  log.entries = log.entries.slice(0, CONFIG.LOG_KEEP);
+  writeData_('log.json', log);
+  setJsonProp_('LAST_RUN', { at: entry.at, trigger: entry.trigger, status: status });
+  saveJob_(null);
+  deleteTriggers_('runJob');
+}
+
+function buildLogSummary_(job, status) {
+  var st = job.stats || {};
+  var months = st.updatedMonths || [];
+  var state = readData_('state.json', { months: {} });
+  var monthTextId = months.length ? months.map(function (ym) {
+    var s = (state.months[ym] || {}).summary || {};
+    return monthLabel_(ym, 'id') + ' (' + (s.contents || 0) + ' konten, ' + (s.stories || 0) + ' story, ' + (s.pending || 0) + ' metrik belum diisi)';
+  }).join('; ') : 'tidak ada perubahan data tracker';
+  var monthTextEn = months.length ? months.map(function (ym) {
+    var s = (state.months[ym] || {}).summary || {};
+    return monthLabel_(ym, 'en') + ' (' + (s.contents || 0) + ' posts, ' + (s.stories || 0) + ' stories, ' + (s.pending || 0) + ' with metrics pending)';
+  }).join('; ') : 'no tracker changes';
+  var ic = st.ideaCounts || {};
+  function sumStatus(s) { return (ic['DEDY:' + s] || 0) + (ic['ANYA:' + s] || 0); }
+  var ideasId = st.ideas !== undefined ? ' Ide konten: ' + st.ideas + ' (Dipublikasi ' + sumStatus('PUBLISHED') + ', Disesuaikan ' + sumStatus('ADAPTED') + ', Ditolak ' + sumStatus('REJECTED') + ', Pending ' + sumStatus('PENDING') + ').' : '';
+  var ideasEn = st.ideas !== undefined ? ' Content ideas: ' + st.ideas + ' (Published ' + sumStatus('PUBLISHED') + ', Adapted ' + sumStatus('ADAPTED') + ', Rejected ' + sumStatus('REJECTED') + ', Pending ' + sumStatus('PENDING') + ').' : '';
+  var aiId = ' Analisis AI: ' + (job.aiCalls || 0) + ' panggilan' + (job.errors.length ? ', ' + job.errors.length + ' kendala.' : '.');
+  var aiEn = ' AI analysis: ' + (job.aiCalls || 0) + ' calls' + (job.errors.length ? ', ' + job.errors.length + ' issue(s).' : '.');
+  var head = { SUCCESS: ['Berhasil', 'Success'], PARTIAL: ['Sebagian', 'Partial'], FAILED: ['Gagal', 'Failed'] }[status];
+  return {
+    id: head[0] + '. Memindai ' + (st.trackerFiles || 0) + ' Campaign Tracker. Diperbarui: ' + monthTextId + '.' + ideasId + aiId,
+    en: head[1] + '. Scanned ' + (st.trackerFiles || 0) + ' Campaign Trackers. Updated: ' + monthTextEn + '.' + ideasEn + aiEn
+  };
+}
+
+/* =====================================================================================
+ * 4. TRIGGERS & PUBLIC FUNCTIONS (run these from the editor)
+ * ===================================================================================== */
+
+/**
+ * Run once after pasting the code and adding GEMINI_API_KEY in Project Settings → Script properties.
+ * Creates the Friday 17:00 WIB trigger, generates the access code, and starts the first build.
+ */
+function setup() {
+  var p = props_();
+  if (!p.getProperty('ACCESS_CODE')) {
+    var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    var code = 'DMG-';
+    for (var i = 0; i < 6; i++) code += chars.charAt(Math.floor(Math.random() * chars.length));
+    p.setProperty('ACCESS_CODE', code);
+  }
+  deleteTriggers_('scheduledRun');
+  ScriptApp.newTrigger('scheduledRun').timeBased()
+    .onWeekDay(ScriptApp.WeekDay.FRIDAY).atHour(CONFIG.AUTO_HOUR).nearMinute(0).inTimezone(CONFIG.TZ).create();
+  dataFolder_();
+  Logger.log('Campaign Tracker folder: ' + DriveApp.getFolderById(folderId_('TRACKER')).getName());
+  Logger.log('Content Ideas folder: ' + DriveApp.getFolderById(folderId_('IDEAS')).getName());
+  Logger.log('ACCESS CODE (enter this in the app): ' + p.getProperty('ACCESS_CODE'));
+  Logger.log('Gemini key present: ' + (!!geminiKey_()));
+  Logger.log('Weekly trigger set: Friday ' + CONFIG.AUTO_HOUR + ':00 ' + CONFIG.TZ);
+  Logger.log('Starting first build now (it continues automatically in the background if it needs more time)...');
+  enqueueJob_('SETUP', true);
+  runJob();
+}
+
+/** Weekly trigger handler (Friday 17:00 WIB). Does not consume the manual quota. */
+function scheduledRun() {
+  var job = getJob_();
+  if (jobIsActive_(job)) return;
+  enqueueJob_('AUTO', false);
+  runJob();
+}
+
+/** Manual full rebuild from the editor (re-reads every month and re-asks Gemini). */
+function rebuildAll() {
+  enqueueJob_('MANUAL', true);
+  runJob();
+}
+
+/** Shows the access code in the execution log. */
+function showAccessCode() {
+  Logger.log('ACCESS CODE: ' + props_().getProperty('ACCESS_CODE'));
+}
+
+/** Resets the access code (old phones must enter the new one). */
+function rotateAccessCode() {
+  props_().deleteProperty('ACCESS_CODE');
+  setup();
+}
+
+/* =====================================================================================
+ * 5. WEB APP (JSON API for the Android app)
+ * ===================================================================================== */
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function quota_() {
+  var q = getJsonProp_('QUOTA', null);
+  var today = jakartaDateKey_(new Date());
+  if (!q || q.date !== today) q = { date: today, used: 0 };
+  return { date: q.date, used: q.used, limit: CONFIG.MANUAL_LIMIT_PER_DAY, remaining: Math.max(0, CONFIG.MANUAL_LIMIT_PER_DAY - q.used) };
+}
+
+function jobPublic_() {
+  var job = getJob_();
+  if (!jobIsActive_(job)) return null;
+  return {
+    running: true, trigger: job.trigger, startedAt: isoJakarta_(new Date(job.startedAtMs)),
+    step: job.steps[job.stepIndex] || null, progress: Math.min(job.stepIndex + 1, job.steps.length) + '/' + job.steps.length
+  };
+}
+
+function statusPublic_() {
+  return {
+    ok: true,
+    quota: quota_(),
+    job: jobPublic_(),
+    lastRun: getJsonProp_('LAST_RUN', null),
+    nextAutoRun: isoJakarta_(nextAutoRun_(new Date())),
+    aiEnabled: !!geminiKey_(),
+    model: props_().getProperty('WORKING_MODEL')
+  };
+}
+
+function requestManualRefresh_() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return { ok: true, accepted: false, reason: 'BUSY', quota: quota_(), job: jobPublic_() };
+  try {
+    if (jobIsActive_(getJob_())) return { ok: true, accepted: false, reason: 'RUNNING', quota: quota_(), job: jobPublic_() };
+    var q = quota_();
+    if (q.remaining <= 0) return { ok: true, accepted: false, reason: 'QUOTA', quota: q, job: null };
+    setJsonProp_('QUOTA', { date: q.date, used: q.used + 1 });
+    enqueueJob_('MANUAL', false);
+    scheduleContinuation_(1000);
+    return { ok: true, accepted: true, reason: null, quota: quota_(), job: jobPublic_() };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  var action = p.action || 'index';
+  try {
+    if (action === 'ping') return json_({ ok: true, engineVersion: ENGINE_VERSION });
+    var code = props_().getProperty('ACCESS_CODE');
+    if (!code || String(p.code || '').trim().toUpperCase() !== code.toUpperCase()) {
+      return json_({ ok: false, error: 'UNAUTHORIZED' });
+    }
+    if (action === 'index') {
+      var idx = readData_('index.json', { engineVersion: ENGINE_VERSION, generatedAt: null, latestYm: null, months: [], folders: null });
+      var st = statusPublic_();
+      idx.ok = true;
+      idx.currentYm = jakartaYm_(new Date());
+      idx.quota = st.quota; idx.job = st.job; idx.lastRun = st.lastRun; idx.nextAutoRun = st.nextAutoRun;
+      idx.aiEnabled = st.aiEnabled; idx.model = st.model;
+      return json_(idx);
+    }
+    if (action === 'month') {
+      var ym = String(p.ym || '');
+      if (!/^\d{6}$/.test(ym)) return json_({ ok: false, error: 'BAD_MONTH' });
+      var raw = readDataRaw_('month_' + ym + '.json');
+      if (!raw) return json_({ ok: false, error: 'NOT_FOUND' });
+      return ContentService.createTextOutput(raw).setMimeType(ContentService.MimeType.JSON);
+    }
+    if (action === 'ideas') {
+      var ideas = readDataRaw_('ideas.json');
+      if (!ideas) return json_({ ok: true, generatedAt: null, ideas: [], counts: {} });
+      return ContentService.createTextOutput(ideas).setMimeType(ContentService.MimeType.JSON);
+    }
+    if (action === 'log') {
+      var log = readData_('log.json', { entries: [] });
+      log.ok = true;
+      return json_(log);
+    }
+    if (action === 'status') return json_(statusPublic_());
+    if (action === 'refresh') return json_(requestManualRefresh_());
+    return json_({ ok: false, error: 'UNKNOWN_ACTION' });
+  } catch (err) {
+    return json_({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}

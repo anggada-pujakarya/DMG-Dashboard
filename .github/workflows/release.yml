@@ -1,0 +1,109 @@
+name: Release APK
+
+# Run from the Actions tab: "Release APK" -> Run workflow -> enter a version like 1.0.0.
+# Needs the repository secret SIGNING_PASSPHRASE (a long passphrase you choose).
+# Optional repository variable ENGINE_URL (the Apps Script web app URL) is baked into the app.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version number, e.g. 1.0.0 (must be higher than the last release)"
+        required: true
+      notes:
+        description: "What changed (optional, shown in the app's update screen)"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          VERSION="${INPUT_VERSION#v}"
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Version must look like 1.0.0"; exit 1
+          fi
+          IFS=. read -r MA MI PA <<< "$VERSION"
+          CODE=$((MA * 10000 + MI * 100 + PA))
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$CODE" >> "$GITHUB_ENV"
+          echo "Building v$VERSION (versionCode $CODE)"
+
+      - name: Check signing passphrase
+        env:
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+        run: |
+          if [ -z "$SIGNING_PASSPHRASE" ]; then
+            echo "::error::Add the repository secret SIGNING_PASSPHRASE first (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          if [ ${#SIGNING_PASSPHRASE} -lt 16 ]; then
+            echo "::error::SIGNING_PASSPHRASE must be at least 16 characters."
+            exit 1
+          fi
+
+      - name: Prepare signing key (created once, then reused for every release)
+        env:
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+        run: |
+          KS="$RUNNER_TEMP/release.jks"
+          mkdir -p signing
+          if [ ! -f signing/release.jks.enc ]; then
+            echo "No signing key yet: creating one and committing it encrypted."
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -alias dmg -keyalg RSA -keysize 4096 \
+              -validity 36500 -storepass "$SIGNING_PASSPHRASE" -keypass "$SIGNING_PASSPHRASE" \
+              -dname "CN=DMG Dashboard, O=PUJAKARYA, C=ID"
+            openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "$KS" -out signing/release.jks.enc -pass env:SIGNING_PASSPHRASE
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add signing/release.jks.enc
+            git commit -m "Add encrypted release signing key [skip ci]"
+            git push origin HEAD:main
+          else
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in signing/release.jks.enc -out "$KS" -pass env:SIGNING_PASSPHRASE \
+              || { echo "::error::Could not decrypt signing/release.jks.enc. Is SIGNING_PASSPHRASE the same one used for the first release?"; exit 1; }
+          fi
+          echo "KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+
+      - name: Build signed APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.SIGNING_PASSPHRASE }}
+          KEY_PASSWORD: ${{ secrets.SIGNING_PASSPHRASE }}
+          KEY_ALIAS: dmg
+          ENGINE_URL: ${{ vars.ENGINE_URL }}
+        run: |
+          ./gradlew --no-daemon assembleRelease -PappVersionName="$VERSION" -PappVersionCode="$VERSION_CODE"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/DMG-Dashboard-v$VERSION.apk"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "dist/DMG-Dashboard-v$VERSION.apk" | head -5
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: DMG Dashboard v${{ env.VERSION }}
+          body: ${{ inputs.notes }}
+          generate_release_notes: true
+          make_latest: true
+          files: dist/DMG-Dashboard-v${{ env.VERSION }}.apk

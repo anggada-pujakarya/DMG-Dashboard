@@ -1,0 +1,356 @@
+package net.pujakarya.dmgdashboard
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import net.pujakarya.dmgdashboard.data.AppJson
+import net.pujakarya.dmgdashboard.data.DiskCache
+import net.pujakarya.dmgdashboard.data.EngineClient
+import net.pujakarya.dmgdashboard.data.EngineException
+import net.pujakarya.dmgdashboard.data.IdeasResponse
+import net.pujakarya.dmgdashboard.data.IndexResponse
+import net.pujakarya.dmgdashboard.data.LogResponse
+import net.pujakarya.dmgdashboard.data.MonthData
+import net.pujakarya.dmgdashboard.data.Prefs
+import net.pujakarya.dmgdashboard.data.RefreshResponse
+import net.pujakarya.dmgdashboard.data.StatusResponse
+import net.pujakarya.dmgdashboard.data.UpdateInfo
+import net.pujakarya.dmgdashboard.data.Updater
+import net.pujakarya.dmgdashboard.ui.Lang
+import java.io.File
+
+enum class Tab { HOME, IDEAS, SETTINGS }
+
+data class UpdateUi(
+    val checking: Boolean = false,
+    val info: UpdateInfo? = null,
+    val checked: Boolean = false,
+    val progress: Float? = null,
+    val downloaded: File? = null,
+    val error: String? = null,
+)
+
+data class UiState(
+    val configured: Boolean = false,
+    val lang: Lang = Lang.ID,
+    val engineUrl: String = "",
+    val accessCode: String = "",
+    val connecting: Boolean = false,
+    val connectError: String? = null,
+    val index: IndexResponse? = null,
+    val indexLoading: Boolean = false,
+    val selectedYm: String? = null,
+    val month: MonthData? = null,
+    val monthLoading: Boolean = false,
+    val ideas: IdeasResponse? = null,
+    val ideasLoading: Boolean = false,
+    val log: LogResponse? = null,
+    val logLoading: Boolean = false,
+    val error: String? = null,
+    val polling: Boolean = false,
+    val requestingRefresh: Boolean = false,
+    val message: String? = null,
+    val update: UpdateUi = UpdateUi(),
+    val tab: Tab = Tab.HOME,
+    val creatorDetail: String? = null,
+)
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val prefs = Prefs(app)
+    private val cache = DiskCache(app)
+    private val engine = EngineClient()
+    val updater = Updater(app)
+
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private var pollJob: Job? = null
+    private var lastIndexFetch = 0L
+
+    init {
+        val url = prefs.engineUrl
+        val code = prefs.accessCode
+        val lang = if (prefs.langEn) Lang.EN else Lang.ID
+        val cachedIndex = decode(cache.read("index"), IndexResponse.serializer())
+        val cachedIdeas = decode(cache.read("ideas"), IdeasResponse.serializer())
+        val cachedLog = decode(cache.read("log"), LogResponse.serializer())
+        val ym = pickMonth(cachedIndex, null)
+        val cachedMonth = ym?.let { decode(cache.read("month_$it"), MonthData.serializer()) }
+        _state.value = UiState(
+            configured = url.isNotBlank() && code.isNotBlank(),
+            lang = lang,
+            engineUrl = url,
+            accessCode = code,
+            index = cachedIndex,
+            selectedYm = ym,
+            month = cachedMonth,
+            ideas = cachedIdeas,
+            log = cachedLog,
+        )
+        if (_state.value.configured) refreshAll()
+    }
+
+    private fun t(id: String, en: String) = if (_state.value.lang == Lang.EN) en else id
+
+    private fun <T> decode(raw: String?, s: KSerializer<T>): T? =
+        raw?.let { runCatching { AppJson.decodeFromString(s, it) }.getOrNull() }
+
+    private fun pickMonth(index: IndexResponse?, current: String?): String? {
+        val months = index?.months?.map { it.ym } ?: return current
+        if (current != null && current in months) return current
+        val now = index.currentYm
+        return if (now != null && now in months) now else index.latestYm ?: months.firstOrNull()
+    }
+
+    private fun errorText(e: Throwable): String = when {
+        e is EngineException && e.code == "UNAUTHORIZED" -> t("Kode akses salah atau sudah diganti.", "Wrong or changed access code.")
+        e is EngineException && e.code == "BAD_URL" -> t("URL engine tidak valid.", "Invalid engine URL.")
+        e is EngineException && e.code == "NOT_JSON" -> t("Engine tidak mengembalikan data. Cek URL deployment Apps Script.", "The engine returned no data. Check the Apps Script deployment URL.")
+        e is EngineException && e.code.startsWith("HTTP_") -> t("Engine error (${e.code}).", "Engine error (${e.code}).")
+        e is java.net.UnknownHostException || e is java.net.SocketTimeoutException || e is java.net.ConnectException ->
+            t("Tidak ada koneksi internet. Menampilkan data tersimpan.", "No internet connection. Showing saved data.")
+        else -> t("Gagal memuat: ", "Failed to load: ") + (e.message ?: e.javaClass.simpleName)
+    }
+
+    private suspend fun <T> call(params: Map<String, String>, s: KSerializer<T>, cacheKey: String?): T {
+        val st = _state.value
+        val raw = engine.fetchRaw(st.engineUrl, st.accessCode, params)
+        val obj = withContext(Dispatchers.Default) { AppJson.decodeFromString(s, raw) }
+        val err = when (obj) {
+            is IndexResponse -> if (!obj.ok) obj.error else null
+            is MonthData -> if (!obj.ok) obj.error else null
+            is IdeasResponse -> if (!obj.ok) obj.error else null
+            is LogResponse -> if (!obj.ok) obj.error else null
+            is StatusResponse -> if (!obj.ok) obj.error else null
+            is RefreshResponse -> if (!obj.ok) obj.error else null
+            else -> null
+        }
+        if (err != null) throw EngineException(err, err)
+        if (cacheKey != null) cache.write(cacheKey, raw)
+        return obj
+    }
+
+    /* ---------------- Connection / setup ---------------- */
+
+    fun connect(url: String, code: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(connecting = true, connectError = null, engineUrl = url.trim(), accessCode = code.trim().uppercase()) }
+            try {
+                val idx = call(mapOf("action" to "index"), IndexResponse.serializer(), "index")
+                prefs.engineUrl = url
+                prefs.accessCode = code
+                _state.update { it.copy(configured = true, connecting = false, index = idx, selectedYm = pickMonth(idx, it.selectedYm)) }
+                lastIndexFetch = System.currentTimeMillis()
+                afterIndex(idx, forceMonth = true)
+            } catch (e: Throwable) {
+                _state.update { it.copy(connecting = false, connectError = errorText(e)) }
+            }
+        }
+    }
+
+    fun disconnect() {
+        pollJob?.cancel()
+        prefs.accessCode = ""
+        cache.clear()
+        _state.update { UiState(lang = it.lang, engineUrl = it.engineUrl) }
+    }
+
+    /* ---------------- Loading ---------------- */
+
+    fun refreshAll() {
+        refreshIndex(forceMonth = true)
+        loadIdeas()
+        loadLog()
+    }
+
+    fun onResume() {
+        val st = _state.value
+        if (st.configured && System.currentTimeMillis() - lastIndexFetch > 2 * 60_000) refreshIndex(forceMonth = false)
+        if (System.currentTimeMillis() - prefs.lastUpdateCheck > 12 * 3600_000L) checkUpdate(manual = false)
+    }
+
+    fun refreshIndex(forceMonth: Boolean) {
+        viewModelScope.launch {
+            _state.update { it.copy(indexLoading = true) }
+            try {
+                val old = _state.value.index
+                val idx = call(mapOf("action" to "index"), IndexResponse.serializer(), "index")
+                lastIndexFetch = System.currentTimeMillis()
+                _state.update { it.copy(index = idx, indexLoading = false, error = null, selectedYm = pickMonth(idx, it.selectedYm)) }
+                val changed = old?.generatedAt != idx.generatedAt
+                afterIndex(idx, forceMonth = forceMonth || changed)
+                if (changed && old != null) { loadIdeas(); loadLog() }
+            } catch (e: Throwable) {
+                _state.update { it.copy(indexLoading = false, error = errorText(e)) }
+            }
+        }
+    }
+
+    private fun afterIndex(idx: IndexResponse, forceMonth: Boolean) {
+        val ym = _state.value.selectedYm
+        if (ym != null && (forceMonth || _state.value.month?.ym != ym)) loadMonth(ym)
+        if (idx.job?.running == true) startPolling()
+    }
+
+    fun selectMonth(ym: String) {
+        val cached = decode(cache.read("month_$ym"), MonthData.serializer())
+        _state.update { it.copy(selectedYm = ym, month = cached ?: it.month?.takeIf { m -> m.ym == ym }) }
+        loadMonth(ym)
+    }
+
+    private fun loadMonth(ym: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(monthLoading = true) }
+            try {
+                val m = call(mapOf("action" to "month", "ym" to ym), MonthData.serializer(), "month_$ym")
+                _state.update { if (it.selectedYm == ym) it.copy(month = m, monthLoading = false, error = null) else it.copy(monthLoading = false) }
+            } catch (e: Throwable) {
+                _state.update { it.copy(monthLoading = false, error = errorText(e)) }
+            }
+        }
+    }
+
+    fun loadIdeas() {
+        viewModelScope.launch {
+            _state.update { it.copy(ideasLoading = true) }
+            try {
+                val r = call(mapOf("action" to "ideas"), IdeasResponse.serializer(), "ideas")
+                _state.update { it.copy(ideas = r, ideasLoading = false) }
+            } catch (e: Throwable) {
+                _state.update { it.copy(ideasLoading = false, error = errorText(e)) }
+            }
+        }
+    }
+
+    fun loadLog() {
+        viewModelScope.launch {
+            _state.update { it.copy(logLoading = true) }
+            try {
+                val r = call(mapOf("action" to "log"), LogResponse.serializer(), "log")
+                _state.update { it.copy(log = r, logLoading = false) }
+            } catch (e: Throwable) {
+                _state.update { it.copy(logLoading = false) }
+            }
+        }
+    }
+
+    /* ---------------- Manual refresh (2x/day, shared quota on the engine) ---------------- */
+
+    fun manualRefresh() {
+        if (_state.value.requestingRefresh || _state.value.polling) return
+        viewModelScope.launch {
+            _state.update { it.copy(requestingRefresh = true) }
+            try {
+                val r = call(mapOf("action" to "refresh"), RefreshResponse.serializer(), null)
+                _state.update { st ->
+                    st.copy(
+                        requestingRefresh = false,
+                        index = st.index?.let { i -> i.copy(quota = r.quota ?: i.quota, job = r.job ?: i.job) },
+                        message = when {
+                            r.accepted -> t("Pembaruan dimulai. Proses berjalan di server, biasanya 1–5 menit.", "Update started. It runs on the server, usually 1–5 minutes.")
+                            r.reason == "QUOTA" -> t("Kuota pembaruan manual hari ini habis (2/2). Reset pukul 00:00 WIB.", "Today's manual update quota is used up (2/2). Resets at 00:00 WIB.")
+                            r.reason == "RUNNING" || r.reason == "BUSY" -> t("Pembaruan sedang berjalan.", "An update is already running.")
+                            else -> t("Pembaruan tidak dapat dimulai.", "Update could not be started.")
+                        },
+                    )
+                }
+                if (r.accepted || r.reason == "RUNNING") startPolling()
+            } catch (e: Throwable) {
+                _state.update { it.copy(requestingRefresh = false, message = errorText(e)) }
+            }
+        }
+    }
+
+    private fun startPolling() {
+        if (pollJob?.isActive == true) return
+        pollJob = viewModelScope.launch {
+            _state.update { it.copy(polling = true) }
+            var finished = false
+            var attempts = 0
+            while (!finished && attempts < 90) {
+                attempts++
+                delay(8_000)
+                try {
+                    val s = call(mapOf("action" to "status"), StatusResponse.serializer(), null)
+                    _state.update { st ->
+                        st.copy(index = st.index?.let { i ->
+                            i.copy(quota = s.quota ?: i.quota, job = s.job, lastRun = s.lastRun ?: i.lastRun, nextAutoRun = s.nextAutoRun ?: i.nextAutoRun)
+                        })
+                    }
+                    if (s.job == null) finished = true
+                } catch (_: Throwable) { /* keep polling */ }
+            }
+            _state.update { it.copy(polling = false) }
+            if (finished) {
+                _state.update { it.copy(message = t("Pembaruan selesai. Data terbaru sudah dimuat.", "Update finished. Latest data loaded.")) }
+                refreshAll()
+            }
+        }
+    }
+
+    /* ---------------- Navigation & prefs ---------------- */
+
+    fun setLang(lang: Lang) {
+        prefs.langEn = lang == Lang.EN
+        _state.update { it.copy(lang = lang) }
+    }
+
+    fun selectTab(tab: Tab) = _state.update { it.copy(tab = tab, creatorDetail = null) }
+    fun openCreator(key: String) = _state.update { it.copy(tab = Tab.HOME, creatorDetail = key) }
+    fun closeCreator() = _state.update { it.copy(creatorDetail = null) }
+    fun consumeMessage() = _state.update { it.copy(message = null) }
+    fun showMessage(msg: String) = _state.update { it.copy(message = msg) }
+
+    /* ---------------- App self-update ---------------- */
+
+    fun checkUpdate(manual: Boolean) {
+        viewModelScope.launch {
+            _state.update { it.copy(update = it.update.copy(checking = true, error = null)) }
+            try {
+                val info = updater.latest()
+                prefs.lastUpdateCheck = System.currentTimeMillis()
+                _state.update { it.copy(update = it.update.copy(checking = false, checked = true, info = info?.takeIf { i -> i.isNewer })) }
+                if (manual && (info == null || !info.isNewer)) {
+                    showMessage(t("Aplikasi sudah versi terbaru.", "The app is up to date."))
+                }
+            } catch (e: Throwable) {
+                _state.update { it.copy(update = it.update.copy(checking = false, error = if (manual) errorText(e) else null)) }
+            }
+        }
+    }
+
+    fun downloadUpdate() {
+        val info = _state.value.update.info ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(update = it.update.copy(progress = 0f, error = null)) }
+            try {
+                val file = updater.download(info) { p -> _state.update { s -> s.copy(update = s.update.copy(progress = p)) } }
+                _state.update { it.copy(update = it.update.copy(progress = null, downloaded = file)) }
+                installUpdate()
+            } catch (e: Throwable) {
+                _state.update { it.copy(update = it.update.copy(progress = null, error = errorText(e))) }
+            }
+        }
+    }
+
+    fun installUpdate() {
+        val file = _state.value.update.downloaded ?: return
+        if (!updater.canInstall()) {
+            showMessage(t("Izinkan \"Instal aplikasi tidak dikenal\" untuk DMG Dashboard, lalu ketuk Instal lagi.", "Allow \"Install unknown apps\" for DMG Dashboard, then tap Install again."))
+            updater.openInstallPermissionSettings()
+            return
+        }
+        updater.install(file)
+    }
+}

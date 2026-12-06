@@ -1,0 +1,260 @@
+package net.pujakarya.dmgdashboard.data
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** Shared JSON config: tolerant to engine changes (unknown keys, nulls, missing fields). */
+val AppJson = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+    coerceInputValues = true
+    isLenient = true
+}
+
+/** Bilingual text produced by the engine (Gemini) — "id" = Bahasa Indonesia, "en" = English. */
+@Serializable
+data class Bi(val id: String = "", val en: String = "")
+
+@Serializable
+data class Quota(val date: String = "", val used: Int = 0, val limit: Int = 2, val remaining: Int = 2)
+
+@Serializable
+data class JobInfo(
+    val running: Boolean = false,
+    val trigger: String? = null,
+    val startedAt: String? = null,
+    val step: String? = null,
+    val progress: String? = null,
+)
+
+@Serializable
+data class LastRun(val at: String? = null, val trigger: String? = null, val status: String? = null)
+
+@Serializable
+data class MonthRef(
+    val ym: String,
+    val labelId: String = "",
+    val labelEn: String = "",
+    val sheetUrl: String? = null,
+    val fileName: String? = null,
+    val contents: Int = 0,
+    val stories: Int = 0,
+    val measured: Int = 0,
+    val pending: Int = 0,
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class Folders(val trackers: String? = null, val ideas: String? = null)
+
+@Serializable
+data class IndexResponse(
+    val ok: Boolean = false,
+    val error: String? = null,
+    val engineVersion: String? = null,
+    val generatedAt: String? = null,
+    val currentYm: String? = null,
+    val latestYm: String? = null,
+    val months: List<MonthRef> = emptyList(),
+    val lastRun: LastRun? = null,
+    val nextAutoRun: String? = null,
+    val quota: Quota? = null,
+    val job: JobInfo? = null,
+    val folders: Folders? = null,
+    val aiEnabled: Boolean = false,
+    val model: String? = null,
+)
+
+@Serializable
+data class Metrics(
+    val contents: Int = 0,
+    val stories: Int = 0,
+    val measured: Int = 0,
+    val pending: Int = 0,
+    val paid: Int = 0,
+    val views: Double? = null,
+    val likes: Double? = null,
+    val comments: Double? = null,
+    val shares: Double? = null,
+    val saves: Double? = null,
+    val engagements: Double? = null,
+    val avgEr: Double? = null,
+    val overallEr: Double? = null,
+)
+
+@Serializable
+data class PlatformCounts(val platform: String, val counts: Map<String, Int> = emptyMap())
+
+@Serializable
+data class Volume(val total: Map<String, Int> = emptyMap(), val byPlatform: List<PlatformCounts> = emptyList())
+
+@Serializable
+data class PlatformMetrics(val platform: String, val metrics: Metrics = Metrics())
+
+@Serializable
+data class MetricsBlock(val total: Metrics = Metrics(), val byPlatform: List<PlatformMetrics> = emptyList())
+
+@Serializable
+data class Ranking(
+    val platform: String,
+    val avgEr: Double? = null,
+    val poolSize: Int = 0,
+    val top: List<String> = emptyList(),
+    val bottom: List<String> = emptyList(),
+)
+
+@Serializable
+data class Followers(val platform: String, val start: Double? = null, val end: Double? = null)
+
+@Serializable
+data class CreatorBlock(
+    val key: String,
+    val summary: Bi? = null,
+    val volume: Volume = Volume(),
+    val metrics: MetricsBlock = MetricsBlock(),
+    val rankings: List<Ranking> = emptyList(),
+    val followers: List<Followers> = emptyList(),
+)
+
+@Serializable
+data class Post(
+    val id: String,
+    val date: String? = null,
+    val creator: String? = null,
+    val platform: String? = null,
+    val sub: String? = null,
+    val type: String = "OTHER",
+    val paid: Boolean = false,
+    val link: String? = null,
+    val desc: String = "",
+    val collab: String? = null,
+    val followers: Double? = null,
+    val views: Double? = null,
+    val likes: Double? = null,
+    val comments: Double? = null,
+    val shares: Double? = null,
+    val saves: Double? = null,
+    val eng: Double? = null,
+    val er: Double? = null,
+    val pending: Boolean = false,
+)
+
+@Serializable
+data class Insight(val postId: String, val what: Bi? = null, val why: Bi? = null, val tip: Bi? = null)
+
+@Serializable
+data class Check(val sheetViews: Double? = null, val computedViews: Double? = null, val match: Boolean? = null)
+
+@Serializable
+data class MonthData(
+    val ok: Boolean = false,
+    val error: String? = null,
+    val ym: String = "",
+    val labelId: String = "",
+    val labelEn: String = "",
+    val sheetUrl: String? = null,
+    val fileName: String? = null,
+    val sourceUpdatedAt: String? = null,
+    val generatedAt: String? = null,
+    val summary: Bi? = null,
+    val totals: Metrics = Metrics(),
+    val creators: List<CreatorBlock> = emptyList(),
+    val posts: List<Post> = emptyList(),
+    val unassigned: List<Post> = emptyList(),
+    val insights: List<Insight> = emptyList(),
+    val check: Check? = null,
+) {
+    fun creator(key: String): CreatorBlock? = creators.firstOrNull { it.key == key }
+    fun post(id: String): Post? = posts.firstOrNull { it.id == id }
+    fun insight(id: String): Insight? = insights.firstOrNull { it.postId == id }
+}
+
+@Serializable
+data class IdeaLink(val platform: String? = null, val url: String)
+
+@Serializable
+data class Idea(
+    val id: String,
+    val creator: String,
+    val proposedYm: String? = null,
+    val title: String = "",
+    val rubric: String? = null,
+    val format: String? = null,
+    val angle: String? = null,
+    val sheetStatus: String? = null,
+    val status: String = "PENDING",
+    val executedYm: String? = null,
+    val links: List<IdeaLink> = emptyList(),
+    val note: Bi? = null,
+    val source: String? = null,
+    val sourceUrl: String? = null,
+)
+
+@Serializable
+data class IdeasResponse(
+    val ok: Boolean = false,
+    val error: String? = null,
+    val generatedAt: String? = null,
+    val ideas: List<Idea> = emptyList(),
+)
+
+@Serializable
+data class LogEntry(
+    val at: String? = null,
+    val trigger: String? = null,
+    val status: String? = null,
+    val summary: Bi? = null,
+    val errors: List<String> = emptyList(),
+    val aiCalls: Int = 0,
+)
+
+@Serializable
+data class LogResponse(val ok: Boolean = false, val error: String? = null, val entries: List<LogEntry> = emptyList())
+
+@Serializable
+data class StatusResponse(
+    val ok: Boolean = false,
+    val error: String? = null,
+    val quota: Quota? = null,
+    val job: JobInfo? = null,
+    val lastRun: LastRun? = null,
+    val nextAutoRun: String? = null,
+)
+
+@Serializable
+data class RefreshResponse(
+    val ok: Boolean = false,
+    val error: String? = null,
+    val accepted: Boolean = false,
+    val reason: String? = null,
+    val quota: Quota? = null,
+    val job: JobInfo? = null,
+)
+
+/* ---- GitHub Releases (in-app updater) ---- */
+
+@Serializable
+data class GhAsset(
+    val name: String = "",
+    @SerialName("browser_download_url") val url: String = "",
+    val size: Long = 0,
+)
+
+@Serializable
+data class GhRelease(
+    @SerialName("tag_name") val tag: String = "",
+    val name: String? = null,
+    val body: String? = null,
+    val assets: List<GhAsset> = emptyList(),
+)
+
+object Creators {
+    const val DEDY = "DEDY"
+    const val ANYA = "ANYA"
+    val all = listOf(DEDY, ANYA)
+}
+
+object Platforms {
+    val own = listOf("YT", "IG", "TT")
+}

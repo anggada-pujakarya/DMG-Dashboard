@@ -1,0 +1,288 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
+package net.pujakarya.dmgdashboard.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import net.pujakarya.dmgdashboard.AppViewModel
+import net.pujakarya.dmgdashboard.Tab
+import net.pujakarya.dmgdashboard.UiState
+import net.pujakarya.dmgdashboard.data.Creators
+import net.pujakarya.dmgdashboard.data.MonthData
+import net.pujakarya.dmgdashboard.data.Platforms
+import net.pujakarya.dmgdashboard.ui.Fmt
+import net.pujakarya.dmgdashboard.ui.Lang
+import net.pujakarya.dmgdashboard.ui.Links
+import net.pujakarya.dmgdashboard.ui.LocalLang
+import net.pujakarya.dmgdashboard.ui.components.DropdownPill
+import net.pujakarya.dmgdashboard.ui.components.EmptyState
+import net.pujakarya.dmgdashboard.ui.components.KpiFlow
+import net.pujakarya.dmgdashboard.ui.components.LegendRow
+import net.pujakarya.dmgdashboard.ui.components.NoteBanner
+import net.pujakarya.dmgdashboard.ui.components.Pill
+import net.pujakarya.dmgdashboard.ui.components.ScreenHeader
+import net.pujakarya.dmgdashboard.ui.components.SectionCard
+import net.pujakarya.dmgdashboard.ui.components.SectionTitle
+import net.pujakarya.dmgdashboard.ui.components.Segment
+import net.pujakarya.dmgdashboard.ui.components.StackedBar
+import net.pujakarya.dmgdashboard.ui.components.TwoPane
+import net.pujakarya.dmgdashboard.ui.text
+import net.pujakarya.dmgdashboard.ui.theme.Neutral
+import net.pujakarya.dmgdashboard.ui.theme.StatusColors
+import net.pujakarya.dmgdashboard.ui.theme.paletteFor
+import net.pujakarya.dmgdashboard.ui.tr
+
+fun creatorHandles(key: String) = if (key == Creators.ANYA) "@malaika_gallery · @malaikagallery · @malaika_gallery" else "@dedy_irvan · @dedyirvan · @dedy.irvan"
+
+@Composable
+fun HomeScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
+    val lang = LocalLang.current
+    val months = state.index?.months.orEmpty()
+    val selected = months.firstOrNull { it.ym == state.selectedYm }
+    val currentSuffix = tr(" (berjalan)", " (current)")
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader(
+            title = "DMG Dashboard",
+            subtitle = "Paman Dedy × Anya MalaikaGallery",
+            lang = lang,
+            onLang = vm::setLang,
+            below = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (months.isNotEmpty()) {
+                        DropdownPill(
+                            label = Fmt.ym(selected?.ym ?: state.selectedYm, lang),
+                            options = months,
+                            optionLabel = { m -> Fmt.ym(m.ym, lang) + if (m.ym == state.index?.currentYm) currentSuffix else "" },
+                            onSelect = { vm.selectMonth(it.ym) },
+                        )
+                    }
+                    if (state.monthLoading || state.indexLoading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                }
+            },
+        )
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (expanded) 24.dp else 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            state.error?.let { NoteBanner(it, warn = true) }
+            UpdateBanner(state, vm)
+            SyncCard(state, vm)
+            val month = state.month?.takeIf { it.ym == state.selectedYm }
+            when {
+                month != null -> {
+                    KeySummaryCard(month)
+                    if (expanded) {
+                        TwoPane(left = { CreatorCard(month, Creators.DEDY) { vm.openCreator(Creators.DEDY) } }, right = { CreatorCard(month, Creators.ANYA) { vm.openCreator(Creators.ANYA) } })
+                    } else {
+                        CreatorCard(month, Creators.DEDY) { vm.openCreator(Creators.DEDY) }
+                        CreatorCard(month, Creators.ANYA) { vm.openCreator(Creators.ANYA) }
+                    }
+                    SheetCta(month)
+                }
+                state.monthLoading || state.indexLoading -> SectionCard { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(tr("Memuat data…", "Loading data…"), color = Neutral.TextSecondary) }
+                months.isEmpty() -> SectionCard {
+                    EmptyState(
+                        tr("Belum ada data", "No data yet"),
+                        tr("Engine belum menyelesaikan pembaruan pertama. Coba lagi beberapa menit lagi.", "The engine hasn't finished its first update yet. Try again in a few minutes."),
+                    )
+                }
+                else -> SectionCard { EmptyState(tr("Data bulan ini belum tersedia", "This month isn't available yet"), tr("Pilih bulan lain atau perbarui data.", "Pick another month or update the data.")) }
+            }
+            Spacer(Modifier.size(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun UpdateBanner(state: UiState, vm: AppViewModel) {
+    val info = state.update.info ?: return
+    SectionCard(container = StatusColors.OrganicBg, border = StatusColors.OrganicBg) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                tr("Versi baru tersedia: ", "New version available: ") + "v${info.version}",
+                style = MaterialTheme.typography.titleSmall, color = StatusColors.OrganicFg, modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = { vm.selectTab(Tab.SETTINGS) }) { Text(tr("Lihat", "View")) }
+        }
+    }
+}
+
+@Composable
+private fun SyncCard(state: UiState, vm: AppViewModel) {
+    val lang = LocalLang.current
+    val idx = state.index
+    val quota = idx?.quota
+    val running = state.polling || idx?.job?.running == true
+    val remaining = quota?.remaining ?: 0
+    SectionCard {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                tr("Terakhir diperbarui: ", "Last updated: ") + (idx?.lastRun?.at?.let { Fmt.dateTime(it, lang) } ?: "-") +
+                    (idx?.lastRun?.trigger?.let { " · " + Fmt.trigger(it, lang) } ?: ""),
+                style = MaterialTheme.typography.bodyMedium, color = Neutral.Text,
+            )
+            Text(
+                tr("Update otomatis berikutnya: ", "Next automatic update: ") + Fmt.dateTime(idx?.nextAutoRun, lang),
+                style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary,
+            )
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = vm::manualRefresh,
+                enabled = remaining > 0 && !running && !state.requestingRefresh && idx != null,
+                colors = ButtonDefaults.buttonColors(containerColor = Neutral.Text),
+            ) {
+                if (state.requestingRefresh) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                else Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(tr("Perbarui sekarang", "Update now"))
+            }
+            val (bg, fg) = if (remaining > 0) StatusColors.OrganicBg to StatusColors.OrganicFg else StatusColors.RejectedBg to StatusColors.RejectedFg
+            Pill(tr("Kuota manual: ", "Manual quota: ") + "$remaining/${quota?.limit ?: 2} " + tr("tersisa hari ini", "left today"), bg, fg)
+        }
+        if (running) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(
+                tr("Sedang memperbarui di server", "Updating on the server") + (idx?.job?.progress?.let { " · " + tr("langkah ", "step ") + it } ?: "") + "…",
+                style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary,
+            )
+        } else if (quota != null && remaining == 0) {
+            Text(tr("Kuota manual hari ini habis. Reset pukul 00:00 WIB.", "Today's manual quota is used up. Resets at 00:00 WIB."), style = MaterialTheme.typography.bodySmall, color = StatusColors.RejectedFg)
+        }
+    }
+}
+
+@Composable
+private fun KeySummaryCard(month: MonthData) {
+    val lang = LocalLang.current
+    val t = month.totals
+    SectionCard {
+        SectionTitle(tr("Ringkasan Utama", "Key Summary"), Fmt.ym(month.ym, lang) + " · " + tr("Dedy & Anya, semua kanal", "Dedy & Anya, all channels"))
+        Text(
+            month.summary.text(lang) ?: tr("Ringkasan AI belum tersedia untuk bulan ini. Angka di bawah tetap dihitung langsung dari Campaign Tracker.", "The AI summary isn't available for this month yet. The numbers below are still calculated directly from the Campaign Tracker."),
+            style = MaterialTheme.typography.bodyLarge, color = Neutral.Text,
+        )
+        KpiFlow(
+            listOf(
+                Triple(tr("Total views", "Total views"), Fmt.compact(t.views, lang), null),
+                Triple(tr("Total engagement", "Total engagement"), Fmt.compact(t.engagements, lang), tr("likes+komentar+share+saves", "likes+comments+shares+saves")),
+                Triple(tr("Konten tayang", "Published content"), Fmt.num(t.contents.toDouble(), lang), tr("di luar Story", "excluding Stories")),
+                Triple("Story", Fmt.num(t.stories.toDouble(), lang), tr("jumlah saja", "count only")),
+            ),
+        )
+        if (t.pending > 0) {
+            NoteBanner(
+                tr(
+                    "${t.pending} konten belum diisi metriknya oleh tim. Angka akan bertambah setelah tracker diperbarui (setiap Jumat sebelum 17:00 WIB).",
+                    "${t.pending} posts don't have metrics yet. Numbers will grow once the tracker is updated (every Friday before 17:00 WIB).",
+                ),
+            )
+        }
+        if (month.unassigned.isNotEmpty()) {
+            NoteBanner(
+                tr(
+                    "${month.unassigned.size} konten Partner Channel belum ditandai milik siapa, jadi tidak dihitung. Tulis misalnya \"Partner Channel (Paman Dedy)\" di kolom CHANNEL.",
+                    "${month.unassigned.size} Partner Channel post(s) aren't assigned to a creator, so they're not counted. Write e.g. \"Partner Channel (Paman Dedy)\" in the CHANNEL column.",
+                ),
+            )
+        }
+        if (month.check?.match == false) {
+            NoteBanner(
+                tr(
+                    "Catatan: total views hasil hitungan (${Fmt.num(month.check?.computedViews, lang)}) berbeda dengan baris total di sheet (${Fmt.num(month.check?.sheetViews, lang)}).",
+                    "Note: computed total views (${Fmt.num(month.check?.computedViews, lang)}) differ from the sheet's total row (${Fmt.num(month.check?.sheetViews, lang)}).",
+                ),
+                warn = true,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CreatorCard(month: MonthData, key: String, onClick: () -> Unit) {
+    val lang = LocalLang.current
+    val pal = paletteFor(key)
+    val c = month.creator(key) ?: return
+    val m = c.metrics.total
+    SectionCard(container = pal.container, border = pal.containerStrong, onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(Fmt.creator(key), style = MaterialTheme.typography.titleLarge, color = pal.onContainer)
+                Text(creatorHandles(key), style = MaterialTheme.typography.bodySmall, color = pal.strong)
+            }
+            Text(tr("Detail ›", "Details ›"), style = MaterialTheme.typography.labelLarge, color = pal.strong, fontWeight = FontWeight.SemiBold)
+        }
+        c.summary.text(lang)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = pal.onContainer, maxLines = 5) }
+        KpiFlow(
+            listOf(
+                Triple("Views", Fmt.compact(m.views, lang), null),
+                Triple("Engagement", Fmt.compact(m.engagements, lang), null),
+                Triple(tr("Konten", "Content"), Fmt.num(m.contents.toDouble(), lang), "+ ${m.stories} Story"),
+                Triple(tr("Rata-rata ER", "Average ER"), Fmt.pct(m.avgEr, lang), tr("per konten", "per post")),
+            ),
+            valueColor = pal.onContainer,
+        )
+        val views = Platforms.own.map { p -> p to (c.metrics.byPlatform.firstOrNull { it.platform == p }?.metrics?.views ?: 0.0) }
+        if (views.any { it.second > 0 }) {
+            Text(tr("Porsi views per platform", "Views share by platform"), style = MaterialTheme.typography.labelMedium, color = pal.onContainer)
+            StackedBar(views.mapIndexed { i, (_, v) -> Segment(v.toFloat(), pal.series[i]) })
+            LegendRow(views.mapIndexed { i, (p, v) -> "${Fmt.platform(p)} ${Fmt.compact(v, lang)}" to pal.series[i] })
+        }
+        val followers = c.followers.filter { it.end != null }
+        if (followers.isNotEmpty()) {
+            Text(
+                tr("Followers/subscriber: ", "Followers/subscribers: ") + followers.joinToString(" · ") { f ->
+                    val growth = if (f.start != null && f.end != null && f.end != f.start) " (${Fmt.signedNum(f.end - f.start, lang)})" else ""
+                    "${Fmt.platform(f.platform)} ${Fmt.compact(f.end, lang)}$growth"
+                },
+                style = MaterialTheme.typography.bodySmall, color = pal.onContainer,
+            )
+        }
+    }
+}
+
+@Composable
+fun SheetCta(month: MonthData) {
+    val lang = LocalLang.current
+    val ctx = LocalContext.current
+    val url = month.sheetUrl ?: return
+    SectionCard {
+        SectionTitle(
+            tr("Rekap lengkap", "Full recap"),
+            tr("Semua konten tayang ", "Every published post for ") + Fmt.ym(month.ym, lang) + tr(" ada di Campaign Tracker.", " is in the Campaign Tracker."),
+        )
+        OutlinedButton(onClick = { Links.openSheet(ctx, url) }) {
+            Text(tr("Buka ", "Open ") + "Campaign Tracker ${month.ym}" + tr(" di Google Sheets ↗", " in Google Sheets ↗"))
+        }
+    }
+}
+
+@Suppress("unused")
+private val previewLang = Lang.ID

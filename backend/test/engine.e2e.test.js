@@ -1,0 +1,274 @@
+// End-to-end run of backend/Code.gs with in-memory stand-ins for Apps Script services.
+// Exercises setup(), the job runner (incl. continuation), Gemini handling and every doGet action.
+// Run: node backend/test/engine.e2e.test.js
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
+const H18 = ['POST DATE', 'CHANNEL', 'PROFILE LINK', 'CURRENT FOLLOWERS/SUBSCRIBERS', 'POST TYPE', 'POST LINK', 'SCREENSHOT (PROOF OF PUBLICATION)', 'CONTENT DESCRIPTION', 'COLLAB POST WITH\n(INSTAGRAM/TIKTOK)', 'METRIC STATUS', 'METRIC\nTOTAL VIEWS', 'METRIC\nTOTAL LIKES', 'METRIC\nTOTAL COMMENTS', 'METRIC\nTOTAL REPOST & SHARES', 'METRIC\nTOTAL SAVES', 'ENGAGEMENT RATE', 'SENTIMENT/FEEDBACK', 'KESIMPULAN'];
+function r(date, ch, type, link, desc, status, v, l, c, s, sv) { return [date, ch, 'https://x/' + ch.replace(/ /g, ''), '10,000', type, link || '', '', desc, '', status || '', v, l, c, s, sv]; }
+
+function trackerValues(month) {
+  const rows = [['', '', '', '', '', '', '', '', '', '', '0'], H18];
+  let n = 0;
+  for (let d = 1; d <= 20; d++) {
+    const date = `${d} ${month} 2026`;
+    const v = 1000 * d + (d % 3) * 777;
+    rows.push(r(date, 'YouTube Paman Dedy', d % 4 ? 'SHORT VIDEO' : 'LONG VIDEO', `https://youtu.be/d${d}`, `Dedy video ${d}`, 'ORGANIC', v, Math.round(v * (0.01 + (d % 5) / 100)), d * 3, '-', '-'));
+    rows.push(r(date, 'TikTok Paman Dedy', 'SHORT VIDEO', `https://vt.tiktok.com/d${d}/`, `Dedy video ${d}`, 'ORGANIC', v * 2, Math.round(v * 0.05), d, d % 7, d % 4));
+    rows.push(r(date, 'Instagram Paman Dedy', 'STORY', '', `Dedy story ${d}`, 'ORGANIC'));
+    rows.push(r(date, 'Instagram Anya', d % 2 ? 'SHORT VIDEO' : 'CAROUSEL', `https://www.instagram.com/reel/a${d}/`, `Anya art ${d}`, d === 7 ? 'PAID BOOST' : 'ORGANIC', 300 + d * 40, 30 + (d % 6) * 9, d, 2, 3));
+    rows.push(r(date, 'YouTube Anya', 'SHORT VIDEO', `https://youtube.com/shorts/a${d}`, `Anya art ${d}`, 'ORGANIC', d > 17 ? '' : 100 + d * 13, d > 17 ? '' : 8 + d, d > 17 ? '' : 1, '-', '-'));
+    n += 5;
+  }
+  rows.push(r(`21 ${month} 2026`, 'Partner Channel', 'LIVE SESSION', 'https://vt.tiktok.com/p/', 'Guest live', ''));
+  return rows;
+}
+
+const ideaHeader = ['No.', 'Rubrik / Series', 'Judul / Working Title', 'Format', 'Basis / Turunan', 'Angle / Hook', 'Catatan Produksi', 'Status', 'Hasil Pertimbangan'];
+const files = {
+  trk11: { id: 'trk11', name: 'Campaign Tracker 202611 - Paman Dedy x Malaika Gallery - PUJAKARYA', parent: 'TRK', tabs: { 'Executive Recap': [['x']], 'Campaign Tracker - November 2026': trackerValues('Nov') } },
+  trk12: { id: 'trk12', name: 'Campaign Tracker 202612 - Paman Dedy x Malaika Gallery - PUJAKARYA', parent: 'TRK', tabs: { 'Campaign Tracker - Desember 2026': trackerValues('Dec').map((row, i) => (i < 2 ? row : row.slice(0, 10))) } },
+  trk09: { id: 'trk09', name: 'Campaign Tracker 202609 - Paman Dedy x Malaika Gallery - PUJAKARYA', parent: 'TRK', tabs: { 'Campaign Tracker - September 2026 1': trackerValues('Sep').map((row, i) => (i < 2 ? row : row.slice(0, 10))), 'Campaign Tracker - September 2026': trackerValues('Sep') } },
+  ideaD: { id: 'ideaD', name: 'Content Ideas November 2026 - Paman Dedy', parent: 'IDEAS', tabs: { 'Dedy - Content Ideas': [ideaHeader, ['1', 'Bedah', 'Dedy video 3 versi lengkap', 'Long-form', '', 'angle', '', 'Diusulkan', ''], ['2', 'Bedah', 'Ide belum jalan', 'Short', '', 'angle', '', 'Diusulkan', ''], ['3', 'Bedah', 'Sudah tayang', 'Short', '', 'angle', '', 'Tervalidasi', 'Tervalidasi (Akurat Sesuai): Dieksekusi 5 Nov']] } },
+  ideaA: { id: 'ideaA', name: 'Content Ideas November 2026 - Anya Malaika Gallery', parent: 'IDEAS', tabs: { 'Dedy - Content Ideas': [ideaHeader, ['1', 'x', 'SHOULD BE IGNORED', '', '', '', '', '', '']], 'Anya - Content Ideas': [['No.', 'Rubric / Series', 'Title / Working Title', 'Format', 'Status', 'Hasil Pertimbangan (Evaluation Result)'], ['1', 'Art', 'Anya art tutorial', 'Shorts', 'Proposed', ''], ['2', 'Art', 'Rejected idea', 'Shorts', 'Ditolak', '']] } },
+  pool: { id: 'pool', name: 'Ideation Pool - Anya MalaikaGallery', parent: 'IDEAS', tabs: { 'Ideas': [ideaHeader, ['1', 'x', 'POOL SHOULD BE SKIPPED', '', '', '', '', '', '']] } },
+};
+Object.values(files).forEach(f => { f.mime = SHEET_MIME; f.updated = new Date('2026-12-05T10:00:00Z'); f.created = new Date('2026-11-01T00:00:00Z'); });
+
+// ---------- service stand-ins ----------
+const propsMap = {};
+const PropertiesService = { getScriptProperties: () => ({
+  getProperty: k => (k in propsMap ? propsMap[k] : null),
+  setProperty: (k, v) => { if (String(v).length > 9000) throw new Error('Property too large: ' + k + ' ' + String(v).length); propsMap[k] = String(v); },
+  deleteProperty: k => { delete propsMap[k]; },
+}) };
+const LockService = { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) };
+let triggers = [];
+function builder(fn) {
+  const t = { fn };
+  const b = { timeBased: () => b, after: ms => { t.after = ms; return b; }, onWeekDay: d => { t.day = d; return b; }, atHour: h => { t.hour = h; return b; }, nearMinute: () => b, inTimezone: z => { t.tz = z; return b; }, everyWeeks: () => b,
+    create: () => { const tr = { getHandlerFunction: () => fn, meta: t }; triggers.push(tr); return tr; } };
+  return b;
+}
+const ScriptApp = { newTrigger: builder, getProjectTriggers: () => triggers.slice(), deleteTrigger: t => { triggers = triggers.filter(x => x !== t); }, WeekDay: { FRIDAY: 'FRIDAY' } };
+
+const dataFiles = {};
+function blobFile(name, content) {
+  const f = { name, content, getId: () => 'data-' + name, getName: () => name, getBlob: () => ({ getDataAsString: () => f.content }), setContent: s => { f.content = s; } };
+  return f;
+}
+const dataFolder = {
+  getId: () => 'DATA',
+  getFilesByName: name => { const list = dataFiles[name] ? [dataFiles[name]] : []; let i = 0; return { hasNext: () => i < list.length, next: () => list[i++] }; },
+  createFile: (name, content) => { dataFiles[name] = blobFile(name, content); return dataFiles[name]; },
+};
+function driveFile(f) { return { getId: () => f.id, getName: () => f.name, getMimeType: () => f.mime, getLastUpdated: () => f.updated, getDateCreated: () => f.created }; }
+const FOLDERS = { 'Campaign Tracker - DMG Dashboard': 'TRK', 'Content Ideas - DMG Dashboard': 'IDEAS' };
+const DriveApp = {
+  createFolder: () => dataFolder,
+  getFoldersByName: name => { const id = FOLDERS[name]; let done = !id; return { hasNext: () => !done, next: () => { done = true; return { getId: () => id }; } }; },
+  getFolderById: id => {
+    if (id === 'DATA') return dataFolder;
+    if (id !== 'TRK' && id !== 'IDEAS') throw new Error('unknown folder ' + id);
+    const list = Object.values(files).filter(f => f.parent === id).map(driveFile);
+    return { getName: () => id, getFiles: () => { let i = 0; return { hasNext: () => i < list.length, next: () => list[i++] }; } };
+  },
+};
+const Sheets = { Spreadsheets: {
+  get: id => ({ sheets: Object.keys(files[id].tabs).map(t => ({ properties: { title: t, sheetType: 'GRID', gridProperties: { rowCount: 300, columnCount: 18 } } })) }),
+  Values: { batchGet: (id, opts) => ({ valueRanges: opts.ranges.map(rg => ({ range: rg, values: files[id].tabs[rg.slice(1, -1).replace(/''/g, "'")] })) }) },
+} };
+
+let geminiCalls = 0;
+let failNextGemini = 0;
+const UrlFetchApp = { fetch: (url, opts) => {
+  const ok = body => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(body) });
+  if (/\/models\?/.test(url)) return ok({ models: [
+    { name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+  ] });
+  geminiCalls++;
+  if (failNextGemini > 0) { failNextGemini--; return { getResponseCode: () => 503, getContentText: () => 'overloaded' }; }
+  const req = JSON.parse(opts.payload);
+  assert.ok(req.generationConfig.responseSchema, 'schema sent');
+  const prompt = req.contents[0].parts[0].text;
+  const bi = (t) => ({ id: 'ID ' + t, en: 'EN ' + t });
+  let out;
+  if (prompt.indexOf('IDEAS (JSON):') >= 0) {
+    const lines = prompt.split('\n');
+    const ideas = JSON.parse(lines[lines.indexOf('IDEAS (JSON):') + 1]);
+    const groups = JSON.parse(lines[lines.findIndex(l => l.startsWith('PUBLISHED ITEMS')) + 1]);
+    out = { matches: ideas.map(it => {
+      const g = groups.find(x => it.title.toLowerCase().indexOf(x.description.toLowerCase()) >= 0);
+      return g ? { ideaId: it.ideaId, status: 'ADAPTED', matchedGroupIds: [g.id], note: bi('matched') } : { ideaId: it.ideaId, status: 'PENDING', matchedGroupIds: [], note: bi('pending') };
+    }) };
+  } else {
+    const data = JSON.parse(prompt.slice(prompt.indexOf('DATA (JSON):') + 'DATA (JSON):'.length + 1));
+    const posts = data.creator.topPosts.concat(data.creator.bottomPosts);
+    out = { creatorSummary: bi('summary ' + data.creator.key), insights: posts.map(p => ({ postId: p.postId, what: bi('what'), why: bi('why'), tip: bi('tip') })) };
+    if (data.bothCreatorsForHomeSummary) out.homeSummary = bi('home');
+  }
+  return ok({ candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] } }] });
+} };
+const ContentService = { createTextOutput: s => ({ content: s, setMimeType() { return this; } }), MimeType: { JSON: 'json' } };
+const logs = [];
+const ctx = {
+  console, PropertiesService, LockService, ScriptApp, DriveApp, Sheets, UrlFetchApp, ContentService, Logger: { log: m => logs.push(String(m)) },
+  Utilities: { sleep: () => {} }, MimeType: { GOOGLE_SHEETS: SHEET_MIME },
+};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8'), ctx);
+ctx.CONFIG.GEMINI_MIN_INTERVAL_MS = 0;
+
+const get = (params) => JSON.parse(ctx.doGet({ parameter: params }).content);
+let passed = 0;
+function test(name, fn) { try { fn(); passed++; console.log('ok  -', name); } catch (e) { console.error('FAIL-', name, '\n', e); process.exitCode = 1; } }
+
+// ---------- run ----------
+propsMap.GEMINI_API_KEY = 'test-key';
+// Force several continuations: tiny time budget makes each execution do one step.
+const realBudget = ctx.CONFIG.TIME_BUDGET_MS;
+ctx.CONFIG.TIME_BUDGET_MS = -1;
+ctx.setup();
+let guard = 0;
+while (propsMap.JOB && guard++ < 60) {
+  assert.ok(triggers.some(t => t.getHandlerFunction() === 'runJob'), 'continuation trigger scheduled');
+  ctx.CONFIG.TIME_BUDGET_MS = guard > 40 ? realBudget : -1;
+  ctx.runJob();
+}
+
+test('setup: access code, weekly Friday 17:00 WIB trigger, job finished via continuations', () => {
+  assert.ok(/^DMG-[A-Z2-9]{6}$/.test(propsMap.ACCESS_CODE));
+  const weekly = triggers.find(t => t.getHandlerFunction() === 'scheduledRun');
+  assert.ok(weekly && weekly.meta.day === 'FRIDAY' && weekly.meta.hour === 17 && weekly.meta.tz === 'Asia/Jakarta');
+  assert.ok(!propsMap.JOB, 'job cleared');
+  assert.ok(!triggers.some(t => t.getHandlerFunction() === 'runJob'), 'continuation triggers cleaned up');
+  assert.ok(guard > 3, 'ran across several executions');
+});
+
+const code = () => propsMap.ACCESS_CODE;
+
+test('folders found by name and remembered in Script Properties', () => {
+  assert.strictEqual(propsMap.TRACKER_FOLDER_ID, 'TRK');
+  assert.strictEqual(propsMap.IDEAS_FOLDER_ID, 'IDEAS');
+  assert.ok(get({ action: 'index', code: propsMap.ACCESS_CODE }).folders.trackers.endsWith('/TRK'));
+});
+
+test('doGet: unauthorized without code, ping works', () => {
+  assert.strictEqual(get({ action: 'index', code: 'WRONG' }).error, 'UNAUTHORIZED');
+  assert.strictEqual(get({ action: 'ping' }).ok, true);
+});
+
+test('index lists months newest first with live quota/status', () => {
+  const idx = get({ action: 'index', code: code().toLowerCase() });
+  assert.strictEqual(idx.ok, true);
+  assert.deepStrictEqual(idx.months.map(m => m.ym), ['202612', '202611', '202609']);
+  assert.strictEqual(idx.quota.remaining, 2);
+  assert.strictEqual(idx.job, null);
+  assert.strictEqual(idx.lastRun.trigger, 'SETUP');
+  assert.ok(idx.aiEnabled);
+  assert.strictEqual(idx.model, 'gemini-3.8-flash');
+  const dec = idx.months.find(m => m.ym === '202612');
+  assert.strictEqual(dec.measured, 0);
+  assert.ok(dec.pending > 0, 'December metrics pending');
+});
+
+test('month: AI text applied, rankings present, Sep picks real tab, partner unassigned', () => {
+  const m = get({ action: 'month', ym: '202611', code: code() });
+  assert.strictEqual(m.ok, true);
+  assert.strictEqual(m.summary.id, 'ID home');
+  const dedy = m.creators.find(c => c.key === 'DEDY');
+  assert.strictEqual(dedy.summary.en, 'EN summary DEDY');
+  const yt = dedy.rankings.find(x => x.platform === 'YT');
+  assert.strictEqual(yt.top.length, 3);
+  assert.strictEqual(yt.bottom.length, 3);
+  assert.ok(m.insights.length >= 6);
+  assert.strictEqual(m.unassigned.length, 1);
+  assert.ok(m.posts.every(p => !Object.keys(p).some(k => k.startsWith('_'))));
+  const anyaYt = m.creators.find(c => c.key === 'ANYA').metrics.byPlatform.find(b => b.platform === 'YT').metrics;
+  assert.strictEqual(anyaYt.pending, 3);
+  assert.strictEqual(anyaYt.shares, null);
+  const sep = get({ action: 'month', ym: '202609', code: code() });
+  assert.ok(sep.totals.measured > 0, 'September used the real tab, not the stale copy');
+  assert.strictEqual(get({ action: 'month', ym: '202001', code: code() }).error, 'NOT_FOUND');
+  assert.strictEqual(get({ action: 'month', ym: 'abc', code: code() }).error, 'BAD_MONTH');
+});
+
+test('ideas: pool skipped, foreign tabs skipped, sheet status respected, never auto-reject', () => {
+  const r = get({ action: 'ideas', code: code() });
+  const titles = r.ideas.map(i => i.title);
+  assert.ok(!titles.includes('SHOULD BE IGNORED'));
+  assert.ok(!titles.includes('POOL SHOULD BE SKIPPED'));
+  const byTitle = t => r.ideas.find(i => i.title === t);
+  assert.strictEqual(byTitle('Dedy video 3 versi lengkap').status, 'ADAPTED');
+  assert.ok(byTitle('Dedy video 3 versi lengkap').links.length >= 1);
+  assert.strictEqual(byTitle('Dedy video 3 versi lengkap').executedYm, '202611');
+  assert.strictEqual(byTitle('Ide belum jalan').status, 'PENDING');
+  assert.strictEqual(byTitle('Sudah tayang').status, 'PUBLISHED');
+  assert.strictEqual(byTitle('Rejected idea').status, 'REJECTED');
+  assert.strictEqual(byTitle('Anya art tutorial').creator, 'ANYA');
+  assert.strictEqual(byTitle('Ide belum jalan').proposedYm, '202611');
+});
+
+test('log entry written with bilingual summary', () => {
+  const log = get({ action: 'log', code: code() });
+  assert.strictEqual(log.entries.length, 1);
+  assert.strictEqual(log.entries[0].status, 'SUCCESS');
+  assert.ok(/Berhasil\. Memindai 3 Campaign Tracker/.test(log.entries[0].summary.id), log.entries[0].summary.id);
+  assert.ok(/Success\. Scanned 3 Campaign Trackers/.test(log.entries[0].summary.en));
+});
+
+test('manual refresh: quota 2/day, rejects while running, unchanged months reuse AI cache', () => {
+  ctx.CONFIG.TIME_BUDGET_MS = realBudget;
+  const before = geminiCalls;
+  let res = get({ action: 'refresh', code: code() });
+  assert.strictEqual(res.accepted, true);
+  assert.strictEqual(res.quota.remaining, 1);
+  const again = get({ action: 'refresh', code: code() });
+  assert.strictEqual(again.accepted, false);
+  assert.strictEqual(again.reason, 'RUNNING');
+  assert.strictEqual(again.quota.remaining, 1, 'rejected request does not consume quota');
+  ctx.runJob();
+  assert.ok(!propsMap.JOB);
+  assert.strictEqual(geminiCalls, before, 'nothing changed -> no Gemini calls');
+  res = get({ action: 'refresh', code: code() });
+  assert.strictEqual(res.accepted, true);
+  ctx.runJob();
+  res = get({ action: 'refresh', code: code() });
+  assert.strictEqual(res.accepted, false);
+  assert.strictEqual(res.reason, 'QUOTA');
+  assert.strictEqual(get({ action: 'status', code: code() }).quota.remaining, 0);
+});
+
+test('changed tracker re-runs only that month; Gemini 503 falls back to next model', () => {
+  files.trk12.updated = new Date('2026-12-06T10:00:00Z');
+  files.trk12.tabs['Campaign Tracker - Desember 2026'][3][10] = '5,000';
+  files.trk12.tabs['Campaign Tracker - Desember 2026'][3][11] = '250';
+  const before = geminiCalls;
+  failNextGemini = 2;
+  ctx.scheduledRun();
+  assert.ok(!propsMap.JOB);
+  const log = get({ action: 'log', code: code() });
+  assert.strictEqual(log.entries[0].trigger, 'AUTO');
+  assert.ok(/Desember 2026/.test(log.entries[0].summary.id));
+  assert.ok(geminiCalls - before >= 2 && geminiCalls - before <= 6, 'only December re-analysed (+retries): ' + (geminiCalls - before));
+  const dec = get({ action: 'month', ym: '202612', code: code() });
+  assert.strictEqual(dec.totals.measured, 1);
+});
+
+test('no Gemini key: data still served, run marked PARTIAL-free and AI flag off', () => {
+  delete propsMap.GEMINI_API_KEY;
+  files.trk11.updated = new Date('2026-12-06T11:00:00Z');
+  ctx.rebuildAll();
+  const idx = get({ action: 'index', code: code() });
+  assert.strictEqual(idx.aiEnabled, false);
+  const m = get({ action: 'month', ym: '202611', code: code() });
+  assert.ok(m.creators.length === 2 && m.totals.views > 0);
+  assert.strictEqual(m.summary.id, 'ID home', 'older AI text is kept when the key is missing');
+});
+
+console.log(`\n${passed} e2e tests passed`);
