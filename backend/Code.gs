@@ -14,7 +14,7 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.1.0';
+var ENGINE_VERSION = '1.1.1';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -571,6 +571,7 @@ function creatorAiPrompt_(input, includeHome) {
     'Write every text twice: natural Bahasa Indonesia in "id" and natural English in "en". Clear, warm, professional. No emojis, no hype. Keep each text short.',
     'Rules:',
     '- Use ONLY numbers that appear in the data, copied exactly. Never invent, estimate or recompute numbers. Qualitative wording is preferred.',
+    '- Format numbers for readers: in "id" use dots for thousands and a comma for decimals (18.740.500 views, ER 2,26%); in "en" use commas for thousands and a dot for decimals (18,740,500 views, ER 2.26%). Never write long unformatted numbers like 18740500.',
     '- Engagement rate (ER) = (likes + comments + shares/reposts + saves) / views. YouTube has no share/save data, so judge YouTube posts only against YouTube.',
     '- Instagram/TikTok Stories are counted as content but have no metrics; do not discuss story metrics.',
     '- If posts still have pending metrics (pending > 0), mention that metrics are still being filled in by the team.',

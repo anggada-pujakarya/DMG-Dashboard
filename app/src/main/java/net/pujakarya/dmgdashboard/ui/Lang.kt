@@ -22,7 +22,40 @@ fun tr(id: String, en: String): String = if (LocalLang.current == Lang.EN) en el
 fun Bi?.text(lang: Lang): String? {
     if (this == null) return null
     val v = if (lang == Lang.EN) en.ifBlank { id } else id.ifBlank { en }
-    return v.ifBlank { null }
+    return v.ifBlank { null }?.let { TextNumbers.format(it, lang) }
+}
+
+/**
+ * Makes numbers inside AI/sheet text readable: 18740500 -> 18.740.500 (ID) / 18,740,500 (EN),
+ * 2.26% -> 2,26% (ID). Years (1900-2100), links, handles and model names like "S25" are left alone.
+ */
+object TextNumbers {
+    private val ID = Locale("in", "ID")
+    private val plainInt = Regex("""(?<![\p{L}\d.,/@#_-])(\d{4,})(?:([.,])(\d+))?(?![\p{L}\d/_-])""")
+    private val pctDecimal = Regex("""(?<![\d.,])(\d+)[.,](\d{1,2})(\s?%)""")
+    private val groupedComma = Regex("""(?<![\d.,])\d{1,3}(?:,\d{3})+(?![\d,]|\.\d)""")
+    private val groupedDot = Regex("""(?<![\d.,])\d{1,3}(?:\.\d{3})+(?![\d.]|,\d)""")
+
+    fun format(text: String, lang: Lang): String =
+        text.split(Regex("(?<=\\s)|(?=\\s)")).joinToString("") { token ->
+            if (token.contains("http", ignoreCase = true) || token.contains("www.")) token else formatToken(token, lang)
+        }
+
+    private fun formatToken(t: String, lang: Lang): String {
+        val dec = if (lang == Lang.EN) "." else ","
+        // Thousands written in the other language's style (18,740,500 in Indonesian text, 18.740.500 in English text).
+        var out = if (lang == Lang.EN) groupedDot.replace(t) { it.value.replace('.', ',') } else groupedComma.replace(t) { it.value.replace(',', '.') }
+        out = pctDecimal.replace(out) { m -> m.groupValues[1] + dec + m.groupValues[2] + m.groupValues[3] }
+        out = plainInt.replace(out) { m ->
+            val digits = m.groupValues[1]
+            val n = digits.toLongOrNull() ?: return@replace m.value
+            if (digits.length == 4 && n in 1900..2100) return@replace m.value
+            val grouped = NumberFormat.getIntegerInstance(if (lang == Lang.EN) Locale.US else ID).format(n)
+            val frac = m.groupValues[3]
+            if (frac.isNotEmpty() && frac.length <= 2) grouped + dec + frac else if (frac.isNotEmpty()) m.value else grouped
+        }
+        return out
+    }
 }
 
 object Fmt {
