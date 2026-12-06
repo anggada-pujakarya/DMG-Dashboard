@@ -32,7 +32,7 @@ const files = {
   trk11: { id: 'trk11', name: 'Campaign Tracker 202611 - Paman Dedy x Malaika Gallery - PUJAKARYA', parent: 'TRK', tabs: { 'Executive Recap': [['x']], 'Campaign Tracker - November 2026': trackerValues('Nov') } },
   trk12: { id: 'trk12', name: 'Campaign Tracker 202612 - Paman Dedy x Malaika Gallery - PUJAKARYA', parent: 'TRK', tabs: { 'Campaign Tracker - Desember 2026': trackerValues('Dec').map((row, i) => (i < 2 ? row : row.slice(0, 10))) } },
   trk09: { id: 'trk09', name: 'Campaign Tracker 202609 - Paman Dedy x Malaika Gallery - PUJAKARYA', parent: 'TRK', tabs: { 'Campaign Tracker - September 2026 1': trackerValues('Sep').map((row, i) => (i < 2 ? row : row.slice(0, 10))), 'Campaign Tracker - September 2026': trackerValues('Sep') } },
-  ideaD: { id: 'ideaD', name: 'Content Ideas November 2026 - Paman Dedy', parent: 'IDEAS', tabs: { 'Dedy - Content Ideas': [ideaHeader, ['1', 'Bedah', 'Dedy video 3 versi lengkap', 'Long-form', '', 'angle', '', 'Diusulkan', ''], ['2', 'Bedah', 'Ide belum jalan', 'Short', '', 'angle', '', 'Diusulkan', ''], ['3', 'Bedah', 'Sudah tayang', 'Short', '', 'angle', '', 'Tervalidasi', 'Tervalidasi (Akurat Sesuai): Dieksekusi 5 Nov']] } },
+  ideaD: { id: 'ideaD', name: 'Content Ideas November 2026 - Paman Dedy', parent: 'IDEAS', tabs: { 'Dedy - Content Ideas': [ideaHeader, ['1', 'Bedah', 'Dedy video 3 versi lengkap', 'Long-form', '', 'angle', '', 'Diusulkan', ''], ['2', 'Bedah', 'Ide belum jalan', 'Short', '', 'angle', '', 'Diusulkan', ''], ['3', 'Bedah', 'Sudah tayang', 'Short', '', 'angle', '', 'Tervalidasi', 'Tervalidasi (Akurat Sesuai): Dieksekusi 5 Nov'], ['4', 'Bedah', 'Ditandai Published dengan link', 'Short', '', '', '', 'Published', 'Tayang https://youtu.be/d5?si=xyz']] } },
   ideaA: { id: 'ideaA', name: 'Content Ideas November 2026 - Anya Malaika Gallery', parent: 'IDEAS', tabs: { 'Dedy - Content Ideas': [ideaHeader, ['1', 'x', 'SHOULD BE IGNORED', '', '', '', '', '', '']], 'Anya - Content Ideas': [['No.', 'Rubric / Series', 'Title / Working Title', 'Format', 'Status', 'Hasil Pertimbangan (Evaluation Result)'], ['1', 'Art', 'Anya art tutorial', 'Shorts', 'Proposed', ''], ['2', 'Art', 'Rejected idea', 'Shorts', 'Ditolak', '']] } },
   pool: { id: 'pool', name: 'Ideation Pool - Anya MalaikaGallery', parent: 'IDEAS', tabs: { 'Ideas': [ideaHeader, ['1', 'x', 'POOL SHOULD BE SKIPPED', '', '', '', '', '', '']] } },
 };
@@ -211,7 +211,11 @@ test('month: AI text applied, rankings present, Sep picks real tab, partner unas
   const yt = dedy.rankings.find(x => x.platform === 'YT');
   assert.strictEqual(yt.top.length, 3);
   assert.strictEqual(yt.bottom.length, 3);
+  assert.strictEqual(yt.gap, 0.75);
   assert.ok(m.insights.length >= 6);
+  const anyaIg = m.creators.find(c => c.key === 'ANYA').rankings.find(x => x.platform === 'IG');
+  const paidPost = m.posts.find(p => p.paid);
+  assert.ok(paidPost && !anyaIg.top.includes(paidPost.id) && !anyaIg.bottom.includes(paidPost.id), 'paid boost never featured');
   assert.strictEqual(m.unassigned.length, 1);
   assert.ok(m.posts.every(p => !Object.keys(p).some(k => k.startsWith('_'))));
   const anyaYt = m.creators.find(c => c.key === 'ANYA').metrics.byPlatform.find(b => b.platform === 'YT').metrics;
@@ -229,9 +233,11 @@ test('ideas: pool skipped, foreign tabs skipped, sheet status respected, never a
   assert.ok(!titles.includes('SHOULD BE IGNORED'));
   assert.ok(!titles.includes('POOL SHOULD BE SKIPPED'));
   const byTitle = t => r.ideas.find(i => i.title === t);
-  assert.strictEqual(byTitle('Dedy video 3 versi lengkap').status, 'ADAPTED');
-  assert.ok(byTitle('Dedy video 3 versi lengkap').links.length >= 1);
-  assert.strictEqual(byTitle('Dedy video 3 versi lengkap').executedYm, '202611');
+  assert.strictEqual(byTitle('Dedy video 3 versi lengkap').status, 'PENDING', 'no AI guessing any more');
+  const pub = byTitle('Ditandai Published dengan link');
+  assert.strictEqual(pub.status, 'PUBLISHED');
+  assert.strictEqual(pub.links[0].platform, 'YT');
+  assert.strictEqual(pub.executedYm, '202609', 'month found by looking the link up in the trackers');
   assert.strictEqual(byTitle('Ide belum jalan').status, 'PENDING');
   assert.strictEqual(byTitle('Sudah tayang').status, 'PUBLISHED');
   assert.strictEqual(byTitle('Rejected idea').status, 'REJECTED');

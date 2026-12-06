@@ -46,6 +46,7 @@ import net.pujakarya.dmgdashboard.ui.components.EmptyState
 import net.pujakarya.dmgdashboard.ui.components.KpiFlow
 import net.pujakarya.dmgdashboard.ui.components.LegendRow
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
+import net.pujakarya.dmgdashboard.ui.components.OrganicPaidTable
 import net.pujakarya.dmgdashboard.ui.components.Pill
 import net.pujakarya.dmgdashboard.ui.components.ScreenHeader
 import net.pujakarya.dmgdashboard.ui.components.SectionCard
@@ -197,6 +198,15 @@ private fun KeySummaryCard(month: MonthData) {
                 Triple("Story", Fmt.num(t.stories.toDouble(), lang), tr("jumlah saja", "count only")),
             ),
         )
+        val org = t.organic
+        val paid = t.paidBoost
+        if (org != null && paid != null && paid.contents > 0) {
+            Text(
+                tr("Organik: ", "Organic: ") + "${Fmt.compact(org.views, lang)} views · ER ${Fmt.pct(org.avgEr, lang)}   |   " +
+                    "Paid Boost: ${Fmt.compact(paid.views, lang)} views · ER ${Fmt.pct(paid.avgEr, lang)}",
+                style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary,
+            )
+        }
         if (t.pending > 0) {
             NoteBanner(
                 tr(
@@ -245,10 +255,12 @@ private fun CreatorCard(month: MonthData, key: String, onClick: () -> Unit) {
                 Triple("Views", Fmt.compact(m.views, lang), null),
                 Triple("Engagement", Fmt.compact(m.engagements, lang), null),
                 Triple(tr("Konten", "Content"), Fmt.num(m.contents.toDouble(), lang), "+ ${m.stories} Story"),
-                Triple(tr("Rata-rata ER", "Average ER"), Fmt.pct(m.avgEr, lang), tr("per konten", "per post")),
+                Triple(tr("Rata-rata ER", "Average ER"), Fmt.pct(m.avgEr, lang), tr("organik + paid", "organic + paid")),
             ),
             valueColor = pal.onContainer,
         )
+        Text(tr("Organik vs Paid Boost", "Organic vs Paid Boost"), style = MaterialTheme.typography.labelLarge, color = pal.onContainer)
+        OrganicPaidTable(m, compact = true)
         val views = Platforms.own.map { p -> p to (c.metrics.byPlatform.firstOrNull { it.platform == p }?.metrics?.views ?: 0.0) }
         if (views.any { it.second > 0 }) {
             Text(tr("Porsi views per platform", "Views share by platform"), style = MaterialTheme.typography.labelMedium, color = pal.onContainer)

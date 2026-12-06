@@ -81,6 +81,8 @@ data class Metrics(
     val engagements: Double? = null,
     val avgEr: Double? = null,
     val overallEr: Double? = null,
+    val organic: Metrics? = null,
+    val paidBoost: Metrics? = null,
 )
 
 @Serializable
@@ -99,6 +101,8 @@ data class MetricsBlock(val total: Metrics = Metrics(), val byPlatform: List<Pla
 data class Ranking(
     val platform: String,
     val avgEr: Double? = null,
+    val gap: Double? = null,
+    val basis: String? = null,
     val poolSize: Int = 0,
     val top: List<String> = emptyList(),
     val bottom: List<String> = emptyList(),

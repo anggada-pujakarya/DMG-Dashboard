@@ -144,16 +144,36 @@ test('month model: totals exclude stories/partner, rankings per platform disjoin
       assert.notStrictEqual(p.type, 'STORY');
       assert.ok(p.er !== null);
     });
-    r.top.forEach(id => assert.ok(m.posts.find(x => x.id === id).er > r.avgEr));
-    r.bottom.forEach(id => assert.ok(m.posts.find(x => x.id === id).er < r.avgEr));
+    r.top.concat(r.bottom).forEach(id => assert.strictEqual(m.posts.find(x => x.id === id).paid, false, 'organic only'));
+    r.top.forEach(id => assert.ok(m.posts.find(x => x.id === id).er >= r.avgEr - 0.75));
+    r.bottom.forEach(id => assert.ok(m.posts.find(x => x.id === id).er <= r.avgEr + 0.75));
   }));
   // IG Dedy average ER uses organic posts only (paid boost excluded from benchmark)
   const igRank = dedy.rankings.find(r => r.platform === 'IG');
   const organicIg = m.posts.find(p => p.desc === 'Saturasi warna' && p.platform === 'IG');
   assert.strictEqual(igRank.avgEr, organicIg.er);
+  // organic vs paid split (holistic total kept)
+  const igTot = dedy.metrics.byPlatform.find(b => b.platform === 'IG').metrics;
+  assert.strictEqual(igTot.paidBoost.contents, 1);
+  assert.strictEqual(igTot.paidBoost.views, 900000);
+  assert.strictEqual(igTot.organic.views, 27500);
+  assert.strictEqual(igTot.views, 927500);
+  assert.strictEqual(igTot.organic.stories, 1);
+  assert.ok(igTot.paidBoost.overallEr !== null && igTot.organic.overallEr > igTot.paidBoost.overallEr);
   // public month has no internal fields
   const pub = ctx.publicMonth_(m);
   assert.ok(!Object.keys(pub.posts[0]).some(k => k.startsWith('_')));
+});
+
+test('ranking: ±0.75 gap, paid never featured, no overlap', () => {
+  const mk = (id, er, views, paid) => ({ id, type: 'SHORT_VIDEO', paid: !!paid, _measurable: true, er, views, eng: views * er / 100 });
+  const posts = [mk('a', 5.0, 1000), mk('b', 4.0, 5000), mk('c', 3.4, 9000), mk('d', 2.0, 200), mk('e', 3.9, 300), mk('p', 9.9, 99999, true)];
+  const r = ctx.rankPlatform_(posts); // organic avg = 3.66
+  assert.strictEqual(r.basis, 'ORGANIC');
+  assert.strictEqual(r.poolSize, 5);
+  assert.ok(!r.top.includes('p') && !r.bottom.includes('p'));
+  assert.deepStrictEqual(Array.from(r.top), ['c', 'b', 'a']); // c is 0.26 below avg but within the gap, and has the most reach
+  assert.deepStrictEqual(Array.from(r.bottom), ['d', 'e']);
 });
 
 test('stale duplicate tab loses to the real tab', () => {
@@ -230,6 +250,12 @@ test('sheet status classification (never auto-reject)', () => {
   assert.strictEqual(c('Proposed', 'Recommended for Next Cycle — Ready for rapid execution'), 'PENDING');
   assert.strictEqual(c('Scheduled (Dec 2026)', 'High-relatability content'), 'PENDING');
   assert.strictEqual(c('Ditolak', ''), 'REJECTED');
+  assert.strictEqual(c('Published', ''), 'PUBLISHED');
+  assert.strictEqual(c('Adapted', 'https://youtu.be/x'), 'ADAPTED');
+  assert.strictEqual(c('Diusulkan', 'Tervalidasi (Akurat Sesuai)'), 'PENDING', 'Status column wins');
+  assert.strictEqual(c('', 'Tervalidasi (Akurat Sesuai): Dieksekusi 19 Okt'), 'PUBLISHED', 'legacy rows with blank Status');
+  assert.deepStrictEqual(Array.from(ctx.extractUrls_('Tayang: https://youtu.be/abc?si=1, https://vt.tiktok.com/Z/')), ['https://youtu.be/abc?si=1', 'https://vt.tiktok.com/Z/']);
+  assert.strictEqual(ctx.normUrl_('https://www.YouTube.com/shorts/x?si=9'), 'youtube.com/shorts/x');
 });
 
 test('idea parse + dedupe keeps earliest month and executed status', () => {

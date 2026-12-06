@@ -14,8 +14,8 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.0.2';
-var PARSE_VERSION = 1;
+var ENGINE_VERSION = '1.1.0';
+var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
 // The engine finds the folders by name once and keeps their IDs in Script Properties
@@ -33,7 +33,8 @@ var CONFIG = {
   HARD_STOP_MS: 4.2 * 60 * 1000,
   STALE_JOB_MS: 15 * 60 * 1000, // no progress for this long = dead job
   WATCHDOG_MS: 7 * 60 * 1000,   // resumes the job if an execution is killed
-  IDEA_WINDOW_MONTHS: 3,        // an idea is matched against posts from its month + the next 2
+  IDEA_WINDOW_MONTHS: 3,
+  RANK_GAP_PTS: 0.75,           // featured if within ±0.75 ER points of the organic average        // an idea is matched against posts from its month + the next 2
   GEMINI_MIN_INTERVAL_MS: 12000,
   IDEA_CHUNK: 20,
   LOG_KEEP: 60
@@ -322,11 +323,9 @@ function mean_(arr) {
 
 function round2_(x) { return x === null || x === undefined ? null : Math.round(x * 100) / 100; }
 
-function metricsFor_(posts) {
+function baseMetrics_(posts) {
   var nonStory = posts.filter(function (p) { return p.type !== 'STORY'; });
-  var measured = nonStory.filter(function (p) { return p._measurable; });
-  var organicMeasured = measured.filter(function (p) { return !p.paid && p.er !== null; });
-  var erBase = organicMeasured.length ? organicMeasured : measured.filter(function (p) { return p.er !== null; });
+  var measured = nonStory.filter(function (p) { return p._measurable && p.er !== null; });
   var mViews = sumField_(measured, 'views');
   var mEng = sumField_(measured, 'eng');
   return {
@@ -341,9 +340,20 @@ function metricsFor_(posts) {
     shares: sumField_(nonStory, 'shares'),
     saves: sumField_(nonStory, 'saves'),
     engagements: sumField_(nonStory, 'eng'),
-    avgEr: round2_(mean_(erBase.map(function (p) { return p.er; }))),
-    overallEr: (mViews && mEng !== null) ? round2_(mEng / mViews * 100) : null
+    avgEr: round2_(mean_(measured.map(function (p) { return p.er; }))),        // average of per-post ER
+    overallEr: (mViews && mEng !== null) ? round2_(mEng / mViews * 100) : null   // total engagement / total views
   };
+}
+
+/**
+ * Holistic metrics (organic + paid together) plus the same metrics split into
+ * "organic" (everything not tagged PAID BOOST, stories included) and "paidBoost".
+ */
+function metricsFor_(posts) {
+  var m = baseMetrics_(posts);
+  m.organic = baseMetrics_(posts.filter(function (p) { return !p.paid; }));
+  m.paidBoost = baseMetrics_(posts.filter(function (p) { return p.paid; }));
+  return m;
 }
 
 function countTypes_(posts) {
@@ -370,30 +380,28 @@ function percentiles_(pool, field) {
 }
 
 /**
- * Top 3 = ER above the platform's average ER, ranked by high views + high engagement.
- * Bottom 3 = ER below the average, ranked by low views + low engagement.
- * The two sets can never overlap (strictly above vs strictly below the average).
- * Average ER = mean ER of organic measurable posts (paid boosts don't distort the benchmark).
+ * ORGANIC posts only (Paid Boost is never featured).
+ * avg = mean ER of the platform's organic measured posts this month; gap = ±0.75 ER points.
+ * Works (top 3): ER >= avg - gap, ranked by highest views + engagement.
+ * Underperforming (bottom 3): ER <= avg + gap, ranked by lowest views + engagement; never a post already in Works.
  */
 function rankPlatform_(posts) {
-  var pool = posts.filter(function (p) { return p.type !== 'STORY' && p._measurable && p.er !== null; });
-  var organic = pool.filter(function (p) { return !p.paid; });
-  var base = organic.length ? organic : pool;
-  var avgEr = mean_(base.map(function (p) { return p.er; }));
-  if (pool.length < 2) return { avgEr: round2_(avgEr), poolSize: pool.length, top: [], bottom: [] };
+  var gap = CONFIG.RANK_GAP_PTS;
+  var pool = posts.filter(function (p) { return p.type !== 'STORY' && !p.paid && p._measurable && p.er !== null; });
+  var avgEr = mean_(pool.map(function (p) { return p.er; }));
+  var base = { avgEr: round2_(avgEr), gap: gap, basis: 'ORGANIC', poolSize: pool.length, top: [], bottom: [] };
+  if (pool.length < 2) return base;
   var vp = percentiles_(pool, 'views');
   var ep = percentiles_(pool, 'eng');
   function score(p) { return (vp[p.id] + ep[p.id]) / 2; }
-  var top = pool.filter(function (p) { return p.er > avgEr; })
+  var top = pool.filter(function (p) { return p.er >= avgEr - gap; })
     .sort(function (a, b) { return score(b) - score(a) || b.er - a.er; }).slice(0, 3);
-  var bottom = pool.filter(function (p) { return p.er < avgEr; })
+  var topIds = top.map(function (p) { return p.id; });
+  var bottom = pool.filter(function (p) { return p.er <= avgEr + gap && topIds.indexOf(p.id) < 0; })
     .sort(function (a, b) { return score(a) - score(b) || a.er - b.er; }).slice(0, 3);
-  return {
-    avgEr: round2_(avgEr),
-    poolSize: pool.length,
-    top: top.map(function (p) { return p.id; }),
-    bottom: bottom.map(function (p) { return p.id; })
-  };
+  base.top = topIds;
+  base.bottom = bottom.map(function (p) { return p.id; });
+  return base;
 }
 
 function followersFor_(posts) {
@@ -566,6 +574,8 @@ function creatorAiPrompt_(input, includeHome) {
     '- Engagement rate (ER) = (likes + comments + shares/reposts + saves) / views. YouTube has no share/save data, so judge YouTube posts only against YouTube.',
     '- Instagram/TikTok Stories are counted as content but have no metrics; do not discuss story metrics.',
     '- If posts still have pending metrics (pending > 0), mention that metrics are still being filled in by the team.',
+    '- Metrics have "organic" and "paidBoost" splits. When paidBoost.contents > 0, briefly contrast organic vs Paid Boost performance.',
+    '- topPosts/bottomPosts are ORGANIC posts only, featured within +/-0.75 ER points of the organic average; never call them paid.',
     'Tasks:',
     '1) creatorSummary: 2-3 sentences about ' + input.creator.name + ' this month across YouTube, Instagram and TikTok.'
   ];
@@ -645,12 +655,34 @@ function mapIdeaHeader_(row) {
   return idx;
 }
 
-function classifySheetStatus_(status, hasil) {
-  var s = (String(status || '') + ' ' + String(hasil || '')).toLowerCase();
+function classifyText_(s) {
+  s = String(s || '').toLowerCase();
   if (/ditolak|rejected|dibatalkan|cancel+ed|\bdrop(ped)?\b/.test(s)) return 'REJECTED';
   if (/penyesuaian|adjusted|overhaul|reversed|dibalik|disesuaikan|adapted|pivoted/.test(s)) return 'ADAPTED';
-  if (/akurat sesuai|accurately aligned|sudah tayang|dipublikasi|published|tervalidasi|validated|dieksekusi|executed/.test(s)) return 'PUBLISHED';
+  if (/akurat sesuai|accurately aligned|sudah tayang|tayang|dipublikasi|publikasi|published|tervalidasi|validated|dieksekusi|executed/.test(s)) return 'PUBLISHED';
   return 'PENDING';
+}
+
+/** The Status column decides; older rows that only explain the outcome in "Hasil Pertimbangan" are still understood. */
+function classifySheetStatus_(status, hasil) {
+  var byStatus = classifyText_(status);
+  if (byStatus !== 'PENDING') {
+    if (byStatus === 'PUBLISHED' && /tervalidasi|validated/i.test(String(status)) && classifyText_(hasil) === 'ADAPTED') return 'ADAPTED';
+    return byStatus;
+  }
+  if (/diusulkan|proposed|recommended|scheduled|terjadwal|pending|belum/i.test(String(status))) return 'PENDING';
+  return classifyText_(hasil);
+}
+
+function extractUrls_(text) {
+  var m = String(text || '').match(/https?:\/\/[^\s,;)"']+/g) || [];
+  var out = [];
+  m.forEach(function (u) { if (out.indexOf(u) < 0) out.push(u); });
+  return out;
+}
+
+function normUrl_(u) {
+  return String(u || '').toLowerCase().replace(/^https?:\/\/(www\.|m\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
 }
 
 function normTitle_(t) {
@@ -681,6 +713,7 @@ function parseIdeaValues_(values, creator, ym, source) {
       angle: clean_(cell_(row, header.idx.angle)).slice(0, 400) || null,
       sheetStatus: status || null,
       sheetResult: hasil.slice(0, 500) || null,
+      sheetLinks: extractUrls_(hasil + ' ' + clean_(cell_(row, header.idx.notes))),
       sheetClass: classifySheetStatus_(status, hasil),
       source: source.name,
       sourceUrl: source.url
@@ -706,6 +739,7 @@ function dedupeIdeas_(ideas) {
     }
     var best = (CLASS_RANK_[it.sheetClass] > CLASS_RANK_[merged.sheetClass]) ? it : merged;
     merged.sheetStatus = best.sheetStatus; merged.sheetResult = best.sheetResult; merged.sheetClass = best.sheetClass;
+    merged.sheetLinks = best.sheetLinks;
     map[key] = merged;
   });
   return order.map(function (k) {
@@ -1176,7 +1210,7 @@ function runStep_(job, step, start) {
   var done;
   if (step === 'scan') done = stepScan_(job);
   else if (step.indexOf('month:') === 0) done = stepMonth_(job, step.slice(6), start);
-  else if (step === 'ideas') done = stepIdeas_(job, start);
+  else if (step === 'ideas') done = stepIdeas_(job);
   else if (step === 'index') done = stepIndex_(job);
   else done = true;
   job.aiCalls = (job.aiCalls || 0) + (GEMINI_CALLS_ - before);
@@ -1311,99 +1345,47 @@ function collectIdeas_() {
   return { ideas: dedupeIdeas_(all), sources: sources, files: files.length };
 }
 
-function stepIdeas_(job, start) {
-  var work = readData_('ideas_work.json', null);
-  if (!work || work.jobId !== job.id) {
-    var collected = collectIdeas_();
-    var allPosts = [];
-    var state = readData_('state.json', { months: {} });
-    Object.keys(state.months).sort().forEach(function (ym) {
-      var pf = readData_('posts_' + ym + '.json', null);
-      if (pf && pf.posts) allPosts = allPosts.concat(pf.posts);
-    });
-    var groups = buildContentGroups_(allPosts);
-    var cache = readData_('ideas_cache.json', {});
-    var queue = [];
-    collected.ideas.forEach(function (it) {
-      var c = cache[it.id];
-      var sig = simpleHash_([it.title, it.sheetStatus, it.sheetResult, it.proposedYm].join('|'));
-      var n = ideaWindowGroups_(groups, it.creator, it.proposedYm).length;
-      // Re-check only when something new was published inside the idea's window.
-      var needs = !c || c.sig !== sig ||
-        (c.result && c.result.status === 'PENDING' && c.groupCount !== n) ||
-        (c.result && (c.result.status === 'PUBLISHED' || c.result.status === 'ADAPTED') && !c.result.links.length && c.groupCount !== n);
-      if (needs || job.force) queue.push(it.id);
-    });
-    work = { jobId: job.id, ideas: collected.ideas, groups: groups, queue: queue, sources: collected.sources, files: collected.files };
-    writeData_('ideas_work.json', work);
-    addNote_(job, 'ideas: ' + collected.ideas.length + ' found, ' + queue.length + ' to match');
-  }
-  var cacheNow = readData_('ideas_cache.json', {});
-  var byId = {};
-  work.ideas.forEach(function (it) { byId[it.id] = it; });
-  var groupsById = {};
-  work.groups.forEach(function (g) { groupsById[g.gid] = g; });
-  var hasKey = !!geminiKey_();
-  var failures = 0;
-  while (work.queue.length) {
-    if (Date.now() - start > CONFIG.TIME_BUDGET_MS - 30000) {
-      writeData_('ideas_work.json', work);
-      writeData_('ideas_cache.json', cacheNow);
-      return false;
-    }
-    var creator = byId[work.queue[0]].creator;
-    var ym = byId[work.queue[0]].proposedYm || '000000';
-    var chunk = [];
-    var rest = [];
-    work.queue.forEach(function (id) {
-      var it = byId[id];
-      if (chunk.length < CONFIG.IDEA_CHUNK && it.creator === creator && (it.proposedYm || '000000') === ym) chunk.push(it);
-      else rest.push(id);
-    });
-    var matches = {};
-    var candidates = ideaWindowGroups_(work.groups, creator, ym === '000000' ? null : ym);
-    if (hasKey && candidates.length) {
-      try {
-        var res = gemini_(ideasMatchPrompt_(creator, chunk, candidates), ideasMatchSchema_(), start + CONFIG.HARD_STOP_MS);
-        (res.matches || []).forEach(function (m) { matches[m.ideaId] = m; });
-        failures = 0;
-      } catch (e) {
-        if (e.isBudget) {
-          writeData_('ideas_work.json', work);
-          writeData_('ideas_cache.json', cacheNow);
-          return false;
-        }
-        failures++;
-        addError_(job, 'ideas AI: ' + e.message);
-        if (failures >= 2) hasKey = false; // stop calling Gemini this run; fall back to sheet status
-      }
-    }
-    chunk.forEach(function (it) {
-      var sig = simpleHash_([it.title, it.sheetStatus, it.sheetResult, it.proposedYm].join('|'));
-      var result = resolveIdea_(it, matches[it.id] || null, groupsById);
-      var matched = !!matches[it.id] || !candidates.length;
-      cacheNow[it.id] = { sig: matched ? sig : 'retry', groupCount: candidates.length, result: result };
-    });
-    work.queue = rest;
-    // Save after every chunk so nothing is lost if the execution is cut off.
-    writeData_('ideas_work.json', work);
-    writeData_('ideas_cache.json', cacheNow);
-  }
-  writeData_('ideas_cache.json', cacheNow);
-  var final = work.ideas.map(function (it) {
-    var c = cacheNow[it.id];
-    return c && c.result ? mergeIdeaFresh_(it, c.result) : resolveIdea_(it, null, groupsById);
+/**
+ * Ideas come straight from the sheets (no Gemini): the Status column sets Published / Adapted / Rejected / Pending,
+ * links in "Hasil Pertimbangan / Link Tayang" become "View post" buttons, and the month a link was published
+ * is looked up in the Campaign Trackers. Takes seconds.
+ */
+function stepIdeas_(job) {
+  var collected = collectIdeas_();
+  var state = readData_('state.json', { months: {} });
+  var byUrl = {};
+  Object.keys(state.months).sort().forEach(function (ym) {
+    var pf = readData_('posts_' + ym + '.json', null);
+    ((pf && pf.posts) || []).forEach(function (p) { if (p.link && !byUrl[normUrl_(p.link)]) byUrl[normUrl_(p.link)] = p; });
   });
+  var final = collected.ideas.map(function (it) { return resolveSheetIdea_(it, byUrl); });
   var counts = {};
-  final.forEach(function (x) {
-    var k = x.creator + ':' + x.status;
-    counts[k] = (counts[k] || 0) + 1;
-  });
+  final.forEach(function (x) { var k = x.creator + ':' + x.status; counts[k] = (counts[k] || 0) + 1; });
   writeData_('ideas.json', { ok: true, generatedAt: isoJakarta_(new Date()), ideas: final, counts: counts });
   job.stats.ideas = final.length;
   job.stats.ideaCounts = counts;
-  job.stats.ideaSources = work.sources;
+  job.stats.ideaSources = collected.sources;
   return true;
+}
+
+function resolveSheetIdea_(it, byUrl) {
+  var status = it.sheetClass;
+  var links = [];
+  var executedYm = null;
+  if (status === 'PUBLISHED' || status === 'ADAPTED') {
+    (it.sheetLinks || []).forEach(function (u) {
+      var p = byUrl[normUrl_(u)];
+      var pl = p ? (p.platform === 'PARTNER' ? (p.sub || 'PARTNER') : p.platform) : platformFromUrl_(u);
+      if (p && (!executedYm || p.id.slice(0, 6) < executedYm)) executedYm = p.id.slice(0, 6);
+      links.push({ platform: pl, url: u });
+    });
+  }
+  var note = it.sheetResult ? String(it.sheetResult).replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim() : '';
+  return {
+    id: it.id, creator: it.creator, proposedYm: it.proposedYm, title: it.title, rubric: it.rubric, format: it.format,
+    angle: it.angle, sheetStatus: it.sheetStatus, status: status, executedYm: executedYm, links: links.slice(0, 6),
+    note: note ? { id: note, en: note } : null, source: it.source, sourceUrl: it.sourceUrl
+  };
 }
 
 /** Keeps cached AI match but refreshes sheet-derived fields (title edits, status changes are re-queued anyway). */

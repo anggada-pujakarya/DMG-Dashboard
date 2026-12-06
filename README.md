@@ -28,11 +28,13 @@ Android app (this repo)  →  caches the latest data, works offline, self-update
   Gemini only writes the key summary, the "what it is / why / tip" notes, and the matching of ideas to published posts.
 - **Stories** are counted but have no metrics. They show "-" and have no link.
 - **Blank, "-" or N/A metrics** stay "-". They are never counted as 0. Posts whose metrics the team hasn't filled in yet are marked *pending*.
-- **Top 3 / Bottom 3 per platform.** "Works" means ER above that platform's monthly average, ranked by high views + high engagement.
-  "Kurang works" means ER below the average, ranked by low views + low engagement. The average ER uses organic posts only, so Paid Boost doesn't distort it.
+- **Top 3 / Bottom 3 per platform — Organic posts only.** "Works" = ER within −0.75 points of (or above) the platform's organic average, ranked by high views + engagement.
+  "Kurang works" = ER within +0.75 points of (or below) the average, ranked by low views + engagement. Paid Boost posts are never featured.
   YouTube has no share/save data, so it's only compared with YouTube.
-- **Content Ideas** are never rejected automatically. Status comes from the team's own sheet columns (Status / Hasil Pertimbangan), and Gemini fills in the gaps.
-  *Ditolak/Rejected* only appears when the team writes it in the sheet.
+- **Content Ideas** come straight from the sheets (no AI, syncs in seconds). In each idea tab's **Status** column write
+  `Published` / `Adapted` / `Rejected` (or `Dipublikasi` / `Disesuaikan` / `Ditolak`). Blank or anything else = Pending.
+  Paste the post link(s) in **Hasil Pertimbangan / Link Tayang**: they become "View post" buttons, and the published month is looked up in the trackers.
+- **Organic vs Paid Boost**: posts with `METRIC STATUS` = `PAID BOOST` are counted separately everywhere (views, engagement, average ER, overall ER), next to the holistic total.
 - The **Ideation Pool** is skipped on purpose, because it duplicates the Campaign Trackers.
 
 ### Sheet conventions the engine relies on

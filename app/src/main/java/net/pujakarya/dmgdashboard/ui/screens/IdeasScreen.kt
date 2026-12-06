@@ -153,7 +153,7 @@ private fun IdeaSummary(ideas: List<Idea>) {
             }
         }
         LegendRow(STATUSES.map { Fmt.ideaStatus(it, lang) to statusColor(it) })
-        NoteBanner(tr("Ide tidak pernah ditolak otomatis. Status \"Ditolak\" hanya muncul jika tim menulis Ditolak/Rejected di kolom Status sheet ide.", "Ideas are never rejected automatically. \"Rejected\" only appears when the team writes Ditolak/Rejected in the idea sheet's Status column."))
+        NoteBanner(tr("Status diambil langsung dari kolom Status di sheet ide: Published / Adapted / Rejected (atau Dipublikasi / Disesuaikan / Ditolak). Kosong = Belum Dieksekusi. Link di kolom \"Hasil Pertimbangan / Link Tayang\" jadi tombol buka konten.", "Status comes straight from the idea sheet's Status column: Published / Adapted / Rejected (or Dipublikasi / Disesuaikan / Ditolak). Blank = Pending. A link in the \"Hasil Pertimbangan / Link Tayang\" column becomes the open-post button."))
     }
 }
 

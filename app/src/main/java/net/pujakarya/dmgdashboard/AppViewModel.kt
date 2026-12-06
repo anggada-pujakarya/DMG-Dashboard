@@ -29,7 +29,7 @@ import net.pujakarya.dmgdashboard.data.Updater
 import net.pujakarya.dmgdashboard.ui.Lang
 import java.io.File
 
-enum class Tab { HOME, IDEAS, SETTINGS }
+enum class Tab { HOME, COMPARE, IDEAS, SETTINGS }
 
 data class UpdateUi(
     val checking: Boolean = false,
@@ -63,6 +63,10 @@ data class UiState(
     val update: UpdateUi = UpdateUi(),
     val tab: Tab = Tab.HOME,
     val creatorDetail: String? = null,
+    val compareA: String? = null,
+    val compareB: String? = null,
+    val compareMonths: Map<String, MonthData> = emptyMap(),
+    val compareLoading: Set<String> = emptySet(),
 )
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -293,8 +297,42 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             _state.update { it.copy(polling = false) }
             if (finished) {
-                _state.update { it.copy(message = t("Pembaruan selesai. Data terbaru sudah dimuat.", "Update finished. Latest data loaded.")) }
+                _state.update { it.copy(message = t("Pembaruan selesai. Data terbaru sudah dimuat.", "Update finished. Latest data loaded."), compareMonths = emptyMap()) }
                 refreshAll()
+            }
+        }
+    }
+
+    /* ---------------- Compare (any 2 months) ---------------- */
+
+    fun openCompare() {
+        val months = _state.value.index?.months?.map { it.ym }.orEmpty() // newest first
+        val st = _state.value
+        val b = st.compareB ?: months.firstOrNull { ym -> st.index?.months?.firstOrNull { it.ym == ym }?.measured ?: 0 > 0 } ?: months.firstOrNull()
+        val a = st.compareA ?: b?.let { months.getOrNull(months.indexOf(it) + 1) }
+        _state.update { it.copy(tab = Tab.COMPARE, creatorDetail = null, compareA = a, compareB = b) }
+        a?.let { loadCompareMonth(it) }
+        b?.let { loadCompareMonth(it) }
+    }
+
+    fun setCompare(a: String?, b: String?) {
+        _state.update { it.copy(compareA = a, compareB = b) }
+        a?.let { loadCompareMonth(it) }
+        b?.let { loadCompareMonth(it) }
+    }
+
+    private fun loadCompareMonth(ym: String) {
+        val st = _state.value
+        if (st.compareMonths.containsKey(ym) || ym in st.compareLoading) return
+        val fromState = st.month?.takeIf { it.ym == ym } ?: decode(cache.read("month_$ym"), MonthData.serializer())
+        if (fromState != null) _state.update { it.copy(compareMonths = it.compareMonths + (ym to fromState)) }
+        viewModelScope.launch {
+            _state.update { it.copy(compareLoading = it.compareLoading + ym) }
+            try {
+                val m = call(mapOf("action" to "month", "ym" to ym), MonthData.serializer(), "month_$ym")
+                _state.update { it.copy(compareMonths = it.compareMonths + (ym to m), compareLoading = it.compareLoading - ym) }
+            } catch (e: Throwable) {
+                _state.update { it.copy(compareLoading = it.compareLoading - ym, error = if (fromState == null) errorText(e) else it.error) }
             }
         }
     }
@@ -306,7 +344,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(lang = lang) }
     }
 
-    fun selectTab(tab: Tab) = _state.update { it.copy(tab = tab, creatorDetail = null) }
+    fun selectTab(tab: Tab) {
+        if (tab == Tab.COMPARE) openCompare() else _state.update { it.copy(tab = tab, creatorDetail = null) }
+    }
     fun openCreator(key: String) = _state.update { it.copy(tab = Tab.HOME, creatorDetail = key) }
     fun closeCreator() = _state.update { it.copy(creatorDetail = null) }
     fun consumeMessage() = _state.update { it.copy(message = null) }

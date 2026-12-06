@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import net.pujakarya.dmgdashboard.AppViewModel
 import net.pujakarya.dmgdashboard.Tab
 import net.pujakarya.dmgdashboard.UiState
+import net.pujakarya.dmgdashboard.ui.screens.CompareScreen
 import net.pujakarya.dmgdashboard.ui.screens.CreatorScreen
 import net.pujakarya.dmgdashboard.ui.screens.HomeScreen
 import net.pujakarya.dmgdashboard.ui.screens.IdeasScreen
@@ -42,6 +44,7 @@ private data class NavItem(val tab: Tab, val icon: ImageVector, val id: String, 
 
 private val NAV = listOf(
     NavItem(Tab.HOME, Icons.Default.Home, "Beranda", "Home"),
+    NavItem(Tab.COMPARE, Icons.Default.DateRange, "Bandingkan", "Compare"),
     NavItem(Tab.IDEAS, Icons.Default.Star, "Ide Konten", "Ideas"),
     NavItem(Tab.SETTINGS, Icons.Default.Settings, "Pengaturan", "Settings"),
 )
@@ -104,6 +107,7 @@ fun AppRoot(vm: AppViewModel, state: UiState, expanded: Boolean) {
                 when {
                     state.tab == Tab.HOME && detail != null -> CreatorScreen(state, vm, detail, expanded)
                     state.tab == Tab.HOME -> HomeScreen(state, vm, expanded)
+                    state.tab == Tab.COMPARE -> CompareScreen(state, vm, expanded)
                     state.tab == Tab.IDEAS -> IdeasScreen(state, vm, expanded)
                     else -> SettingsScreen(state, vm, expanded)
                 }

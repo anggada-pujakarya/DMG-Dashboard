@@ -59,6 +59,7 @@ import net.pujakarya.dmgdashboard.ui.components.HBarChart
 import net.pujakarya.dmgdashboard.ui.components.KpiFlow
 import net.pujakarya.dmgdashboard.ui.components.LegendRow
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
+import net.pujakarya.dmgdashboard.ui.components.OrganicPaidTable
 import net.pujakarya.dmgdashboard.ui.components.PaidPill
 import net.pujakarya.dmgdashboard.ui.components.Pill
 import net.pujakarya.dmgdashboard.ui.components.ScreenHeader
@@ -104,6 +105,7 @@ fun CreatorScreen(state: UiState, vm: AppViewModel, key: String, expanded: Boole
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         CreatorSummaryCard(month, c, pal)
                         VolumeCard(c, pal)
+                        OrganicPaidCard(c)
                         MetricsCard(c, pal)
                     }
                 },
@@ -119,6 +121,7 @@ fun CreatorScreen(state: UiState, vm: AppViewModel, key: String, expanded: Boole
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = hPad, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 CreatorSummaryCard(month, c, pal)
                 VolumeCard(c, pal)
+                OrganicPaidCard(c)
                 MetricsCard(c, pal)
                 RankingsCard(month, c, pal)
                 ContentListCard(month, c.key, pal)
@@ -142,13 +145,28 @@ private fun CreatorSummaryCard(month: MonthData, c: CreatorBlock, pal: CreatorPa
             listOf(
                 Triple("Views", Fmt.num(m.views, lang), null),
                 Triple("Engagement", Fmt.num(m.engagements, lang), null),
-                Triple(tr("Rata-rata ER", "Average ER"), Fmt.pct(m.avgEr, lang), tr("per konten organik", "per organic post")),
+                Triple(tr("Rata-rata ER", "Average ER"), Fmt.pct(m.avgEr, lang), tr("organik + paid", "organic + paid")),
                 Triple(tr("Konten tayang", "Published"), "${m.contents}", "+ ${m.stories} Story"),
             ),
             valueColor = pal.onContainer,
         )
         if (m.pending > 0) NoteBanner(tr("${m.pending} konten belum diisi metriknya; ditampilkan sebagai \"-\" dan belum ikut dihitung.", "${m.pending} posts have no metrics yet; shown as \"-\" and not counted yet."))
-        if (m.paid > 0) NoteBanner(tr("${m.paid} konten memakai Paid Boost. Rata-rata ER dihitung dari konten organik agar adil.", "${m.paid} posts used Paid Boost. Average ER uses organic posts only, to keep it fair."))
+    }
+}
+
+@Composable
+private fun OrganicPaidCard(c: CreatorBlock) {
+    SectionCard {
+        SectionTitle(tr("Organik vs Paid Boost", "Organic vs Paid Boost"), tr("Semua kanal · Total = gabungan organik + paid", "All channels · Total = organic + paid combined"))
+        OrganicPaidTable(c.metrics.total)
+        c.metrics.byPlatform.filter { it.platform in Platforms.own && (it.metrics.paidBoost?.contents ?: 0) > 0 }.forEach { pm ->
+            Text(Fmt.platform(pm.platform), style = MaterialTheme.typography.labelLarge, color = Neutral.Text)
+            OrganicPaidTable(pm.metrics, compact = true)
+        }
+        Text(
+            tr("Rata-rata ER = rata-rata ER tiap konten. ER keseluruhan = total engagement ÷ total views.", "Average ER = mean of each post's ER. Overall ER = total engagement ÷ total views."),
+            style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted,
+        )
     }
 }
 
@@ -260,6 +278,12 @@ private fun RankingsCard(month: MonthData, c: CreatorBlock, pal: CreatorPalette)
             tr("Konten works & kurang works", "Top & underperforming content"),
             tr("Per platform · views, engagement & ER dibanding rata-rata platform bulan ini", "Per platform · views, engagement & ER vs. the platform's monthly average"),
         )
+        NoteBanner(
+            tr(
+                "Hanya konten Organik. Konten bertanda Paid Boost tidak pernah ditampilkan di sini. Konten masuk jika ER-nya dalam rentang ±0,75 poin dari rata-rata ER organik platform.",
+                "Organic posts only. Posts tagged Paid Boost are never featured here. A post qualifies when its ER is within ±0.75 points of the platform's organic average ER.",
+            ),
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Platforms.own.forEach { p ->
                 val sel = p == platform
@@ -276,16 +300,16 @@ private fun RankingsCard(month: MonthData, c: CreatorBlock, pal: CreatorPalette)
             return@SectionCard
         }
         Text(
-            tr("Rata-rata ER ${Fmt.platform(platform)}: ", "${Fmt.platform(platform)} average ER: ") + Fmt.pct(r.avgEr, lang) +
-                tr(" · dari ${r.poolSize} konten terukur", " · from ${r.poolSize} measured posts"),
+            tr("Rata-rata ER organik ${Fmt.platform(platform)}: ", "${Fmt.platform(platform)} organic average ER: ") + Fmt.pct(r.avgEr, lang) +
+                tr(" · dari ${r.poolSize} konten organik terukur", " · from ${r.poolSize} measured organic posts"),
             style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary,
         )
         RankHeader(tr("3 konten yang works", "3 content that works"), StatusColors.TopBg, StatusColors.TopFg)
-        if (r.top.isEmpty()) Text(tr("Belum ada konten dengan ER di atas rata-rata.", "No posts with above-average ER yet."), style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary)
+        if (r.top.isEmpty()) Text(tr("Belum ada konten yang memenuhi kriteria.", "No posts meet the criteria yet."), style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary)
         r.top.forEachIndexed { i, id -> month.post(id)?.let { PostInsightCard(it, month.insight(id), i + 1, true, r.avgEr, pal) } }
         if (r.top.size in 1..2) Text(tr("Hanya ${r.top.size} konten yang memenuhi kriteria.", "Only ${r.top.size} post(s) meet the criteria."), style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted)
         RankHeader(tr("3 konten yang kurang works", "3 content that underperformed"), StatusColors.BottomBg, StatusColors.BottomFg)
-        if (r.bottom.isEmpty()) Text(tr("Tidak ada konten dengan ER di bawah rata-rata.", "No posts with below-average ER."), style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary)
+        if (r.bottom.isEmpty()) Text(tr("Tidak ada konten yang memenuhi kriteria.", "No posts meet the criteria."), style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary)
         r.bottom.forEachIndexed { i, id -> month.post(id)?.let { PostInsightCard(it, month.insight(id), i + 1, false, r.avgEr, pal) } }
     }
 }
