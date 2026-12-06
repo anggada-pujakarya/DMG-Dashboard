@@ -14,7 +14,7 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.0.0';
+var ENGINE_VERSION = '1.0.2';
 var PARSE_VERSION = 1;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -31,9 +31,11 @@ var CONFIG = {
   MANUAL_LIMIT_PER_DAY: 2,
   TIME_BUDGET_MS: 3.5 * 60 * 1000,
   HARD_STOP_MS: 4.2 * 60 * 1000,
-  STALE_JOB_MS: 30 * 60 * 1000,
+  STALE_JOB_MS: 15 * 60 * 1000, // no progress for this long = dead job
+  WATCHDOG_MS: 7 * 60 * 1000,   // resumes the job if an execution is killed
+  IDEA_WINDOW_MONTHS: 3,        // an idea is matched against posts from its month + the next 2
   GEMINI_MIN_INTERVAL_MS: 12000,
-  IDEA_CHUNK: 30,
+  IDEA_CHUNK: 20,
   LOG_KEEP: 60
 };
 
@@ -743,6 +745,21 @@ function buildContentGroups_(posts) {
   return list;
 }
 
+function addMonths_(ym, n) {
+  var y = parseInt(ym.slice(0, 4), 10);
+  var m = parseInt(ym.slice(4, 6), 10) - 1 + n;
+  y += Math.floor(m / 12);
+  m = ((m % 12) + 12) % 12;
+  return y + pad2_(m + 1);
+}
+
+/** Published items an idea can match: same creator, from its proposed month through the next 2 months. */
+function ideaWindowGroups_(groups, creator, ym) {
+  var from = ym || '000000';
+  var to = ym ? addMonths_(ym, CONFIG.IDEA_WINDOW_MONTHS - 1) : '999912';
+  return groups.filter(function (g) { return g.creator === creator && g.ym >= from && g.ym <= to; });
+}
+
 function ideasMatchSchema_() {
   return {
     type: 'OBJECT',
@@ -780,7 +797,7 @@ function ideasMatchPrompt_(creator, ideas, groups) {
     })),
     'PUBLISHED ITEMS (JSON; types/platforms of cross-posts are merged):',
     JSON.stringify(groups.map(function (g) {
-      return { id: g.gid, date: g.date, types: g.types.join('/'), platforms: g.platforms.join('/'), description: g.desc };
+      return { id: g.gid, date: g.date, types: g.types.join('/'), platforms: g.platforms.join('/'), description: (g.desc || '').slice(0, g.types.length === 1 && g.types[0] === 'STORY' ? 90 : 130) };
     }))
   ].join('\n');
 }
@@ -1032,15 +1049,19 @@ function thinkingConfigFor_(model) {
   return null;
 }
 
-function gemini_(prompt, schema) {
+function BudgetError_(msg) { var e = new Error(msg); e.isBudget = true; return e; }
+
+/** deadlineMs: absolute time by which the call must be done (UrlFetch can take up to ~60 s). */
+function gemini_(prompt, schema, deadlineMs) {
   var key = geminiKey_();
   if (!key) throw new Error('GEMINI_API_KEY is not set in Script Properties');
-  var models = candidateModels_(key);
+  var models = candidateModels_(key).slice(0, 3);
   var lastErr = 'no model';
   for (var i = 0; i < models.length; i++) {
     var model = models[i];
     var thinking = thinkingConfigFor_(model);
     for (var attempt = 0; attempt < 3; attempt++) {
+      if (deadlineMs && Date.now() + CONFIG.GEMINI_MIN_INTERVAL_MS + 65000 > deadlineMs) throw BudgetError_('time budget');
       pace_();
       GEMINI_CALLS_++;
       var gen = { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.4 };
@@ -1087,10 +1108,10 @@ function gemini_(prompt, schema) {
  * ===================================================================================== */
 
 function getJob_() { return getJsonProp_('JOB', null); }
-function saveJob_(job) { setJsonProp_('JOB', job); }
+function saveJob_(job) { if (job) job.lastProgressMs = Date.now(); setJsonProp_('JOB', job); }
 
 function jobIsActive_(job) {
-  return !!job && (Date.now() - new Date(job.startedAtMs || 0).getTime()) < CONFIG.STALE_JOB_MS;
+  return !!job && (Date.now() - (job.lastProgressMs || job.startedAtMs || 0)) < CONFIG.STALE_JOB_MS;
 }
 
 function enqueueJob_(trigger, force) {
@@ -1132,6 +1153,8 @@ function runJob() {
   var job = getJob_();
   try {
     if (!job) { deleteTriggers_('runJob'); return; }
+    // Watchdog: if this execution gets killed (6-min limit), this trigger resumes the job.
+    scheduleContinuation_(CONFIG.WATCHDOG_MS);
     while (job.stepIndex < job.steps.length) {
       if (Date.now() - start > CONFIG.TIME_BUDGET_MS) { saveJob_(job); scheduleContinuation_(); return; }
       var step = job.steps[job.stepIndex];
@@ -1183,7 +1206,7 @@ function stepScan_(job) {
   });
   job.trackers = trackers;
   job.stats.trackerFiles = yms.length;
-  job.steps = ['scan'].concat(steps, ['ideas', 'index']);
+  job.steps = ['scan'].concat(steps, ['index', 'ideas', 'index']);
   addNote_(job, 'scan:' + yms.length + ' trackers, ' + steps.length + ' to update');
   return true;
 }
@@ -1232,11 +1255,12 @@ function stepMonth_(job, ym, start) {
       return false; // continue this month in the next execution (cached parts are reused)
     }
     try {
-      var ai = gemini_(creatorAiPrompt_(input, includeHome), creatorAiSchema_(includeHome));
+      var ai = gemini_(creatorAiPrompt_(input, includeHome), creatorAiSchema_(includeHome), start + CONFIG.HARD_STOP_MS);
       cache[key] = { hash: hash, ai: ai, at: Date.now() };
       writeData_('ai_' + ym + '.json', cache);
       aiByKey[key] = ai;
     } catch (e) {
+      if (e.isBudget) { writeData_('ai_' + ym + '.json', cache); return false; }
       aiMissing = true;
       addError_(job, ym + ' AI ' + key + ': ' + e.message);
       if (cached && cached.ai) aiByKey[key] = cached.ai; // keep older text rather than nothing
@@ -1299,18 +1323,18 @@ function stepIdeas_(job, start) {
     });
     var groups = buildContentGroups_(allPosts);
     var cache = readData_('ideas_cache.json', {});
-    var counts = { DEDY: 0, ANYA: 0 };
-    groups.forEach(function (g) { counts[g.creator] = (counts[g.creator] || 0) + 1; });
     var queue = [];
     collected.ideas.forEach(function (it) {
       var c = cache[it.id];
       var sig = simpleHash_([it.title, it.sheetStatus, it.sheetResult, it.proposedYm].join('|'));
+      var n = ideaWindowGroups_(groups, it.creator, it.proposedYm).length;
+      // Re-check only when something new was published inside the idea's window.
       var needs = !c || c.sig !== sig ||
-        (c.result && c.result.status === 'PENDING' && c.groupCount !== counts[it.creator]) ||
-        (c.result && (c.result.status === 'PUBLISHED' || c.result.status === 'ADAPTED') && !c.result.links.length && c.groupCount !== counts[it.creator]);
+        (c.result && c.result.status === 'PENDING' && c.groupCount !== n) ||
+        (c.result && (c.result.status === 'PUBLISHED' || c.result.status === 'ADAPTED') && !c.result.links.length && c.groupCount !== n);
       if (needs || job.force) queue.push(it.id);
     });
-    work = { jobId: job.id, ideas: collected.ideas, groups: groups, counts: counts, queue: queue, sources: collected.sources, files: collected.files };
+    work = { jobId: job.id, ideas: collected.ideas, groups: groups, queue: queue, sources: collected.sources, files: collected.files };
     writeData_('ideas_work.json', work);
     addNote_(job, 'ideas: ' + collected.ideas.length + ' found, ' + queue.length + ' to match');
   }
@@ -1320,6 +1344,7 @@ function stepIdeas_(job, start) {
   var groupsById = {};
   work.groups.forEach(function (g) { groupsById[g.gid] = g; });
   var hasKey = !!geminiKey_();
+  var failures = 0;
   while (work.queue.length) {
     if (Date.now() - start > CONFIG.TIME_BUDGET_MS - 30000) {
       writeData_('ideas_work.json', work);
@@ -1336,23 +1361,33 @@ function stepIdeas_(job, start) {
       else rest.push(id);
     });
     var matches = {};
-    if (hasKey) {
-      var candidates = work.groups.filter(function (g) { return g.creator === creator && (!ym || ym === '000000' || g.ym >= ym); });
+    var candidates = ideaWindowGroups_(work.groups, creator, ym === '000000' ? null : ym);
+    if (hasKey && candidates.length) {
       try {
-        var res = gemini_(ideasMatchPrompt_(creator, chunk, candidates), ideasMatchSchema_());
+        var res = gemini_(ideasMatchPrompt_(creator, chunk, candidates), ideasMatchSchema_(), start + CONFIG.HARD_STOP_MS);
         (res.matches || []).forEach(function (m) { matches[m.ideaId] = m; });
+        failures = 0;
       } catch (e) {
+        if (e.isBudget) {
+          writeData_('ideas_work.json', work);
+          writeData_('ideas_cache.json', cacheNow);
+          return false;
+        }
+        failures++;
         addError_(job, 'ideas AI: ' + e.message);
-        hasKey = false; // stop calling Gemini this run; fall back to sheet status
+        if (failures >= 2) hasKey = false; // stop calling Gemini this run; fall back to sheet status
       }
     }
     chunk.forEach(function (it) {
       var sig = simpleHash_([it.title, it.sheetStatus, it.sheetResult, it.proposedYm].join('|'));
       var result = resolveIdea_(it, matches[it.id] || null, groupsById);
-      var matched = !!matches[it.id];
-      cacheNow[it.id] = { sig: matched ? sig : 'retry', groupCount: work.counts[creator], result: result };
+      var matched = !!matches[it.id] || !candidates.length;
+      cacheNow[it.id] = { sig: matched ? sig : 'retry', groupCount: candidates.length, result: result };
     });
     work.queue = rest;
+    // Save after every chunk so nothing is lost if the execution is cut off.
+    writeData_('ideas_work.json', work);
+    writeData_('ideas_cache.json', cacheNow);
   }
   writeData_('ideas_cache.json', cacheNow);
   var final = work.ideas.map(function (it) {
@@ -1486,6 +1521,14 @@ function scheduledRun() {
   var job = getJob_();
   if (jobIsActive_(job)) return;
   enqueueJob_('AUTO', false);
+  runJob();
+}
+
+/** Resume a stuck job, or start a normal update. Safe to run any time from the editor. */
+function resumeNow() {
+  var job = getJob_();
+  if (job && job.trackers) stepIndex_(job); // publish the months that are already done right away
+  if (!job) enqueueJob_('MANUAL', false);
   runJob();
 }
 

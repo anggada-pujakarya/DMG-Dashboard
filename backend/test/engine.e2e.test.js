@@ -135,6 +135,14 @@ const realBudget = ctx.CONFIG.TIME_BUDGET_MS;
 ctx.CONFIG.TIME_BUDGET_MS = -1;
 ctx.setup();
 let guard = 0;
+let indexBeforeIdeasDone = false;
+let watchdogSeen = false;
+const realRunStep = ctx.runStep_;
+ctx.runStep_ = function (job, step, start) {
+  if (triggers.some(t => t.getHandlerFunction() === 'runJob' && t.meta.after === ctx.CONFIG.WATCHDOG_MS)) watchdogSeen = true;
+  if (step === 'ideas' && dataFiles['index.json'] && JSON.parse(dataFiles['index.json'].content).months.length === 3) indexBeforeIdeasDone = true;
+  return realRunStep(job, step, start);
+};
 while (propsMap.JOB && guard++ < 60) {
   assert.ok(triggers.some(t => t.getHandlerFunction() === 'runJob'), 'continuation trigger scheduled');
   ctx.CONFIG.TIME_BUDGET_MS = guard > 40 ? realBudget : -1;
@@ -151,6 +159,23 @@ test('setup: access code, weekly Friday 17:00 WIB trigger, job finished via cont
 });
 
 const code = () => propsMap.ACCESS_CODE;
+
+test('index is published before the ideas step finishes; watchdog armed during work', () => {
+  assert.ok(indexBeforeIdeasDone, 'months visible in the app while ideas are still matching');
+  assert.ok(watchdogSeen, 'a 7-minute watchdog trigger exists while a step runs');
+});
+
+test('idea window = proposed month + 2', () => {
+  assert.strictEqual(ctx.addMonths_('202611', 2), '202701');
+  const g = [{ creator: 'DEDY', ym: '202609' }, { creator: 'DEDY', ym: '202611' }, { creator: 'DEDY', ym: '202701' }, { creator: 'DEDY', ym: '202702' }, { creator: 'ANYA', ym: '202611' }];
+  assert.strictEqual(ctx.ideaWindowGroups_(g, 'DEDY', '202611').length, 2);
+});
+
+test('gemini_ refuses to start a call that could overrun the time budget', () => {
+  let err = null;
+  try { ctx.gemini_('x', {}, Date.now() + 1000); } catch (e) { err = e; }
+  assert.ok(err && err.isBudget);
+});
 
 test('folders found by name and remembered in Script Properties', () => {
   assert.strictEqual(propsMap.TRACKER_FOLDER_ID, 'TRK');

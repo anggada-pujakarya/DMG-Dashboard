@@ -63,7 +63,12 @@ Android app (this repo)  →  caches the latest data, works offline, self-update
 7. (Optional, recommended) GitHub repo → **Settings → Secrets and variables → Actions → Variables → New variable**
    `ENGINE_URL` = the web app URL. New APKs then only ask for the access code.
 
-Useful editor functions: `showAccessCode`, `rotateAccessCode` (phones must enter the new code), `rebuildAll` (re-read every month and re-ask Gemini).
+### Updating the engine code
+1. Replace `Code.gs` in the Apps Script editor with the latest [`backend/Code.gs`](backend/Code.gs) → **Save**.
+2. **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy** (the URL stays the same).
+3. Run **`resumeNow`** once (it finishes a stuck job or starts a normal update).
+
+Useful editor functions: `resumeNow`, `showAccessCode`, `rotateAccessCode` (phones must enter the new code), `rebuildAll` (re-read every month and re-ask Gemini).
 
 > **Free tier note.** The Gemini free tier is enough for this app. Google may use free-tier prompts and responses to improve its products, and human reviewers may read them.
 > If that matters for these clients, enable billing on the key. No code change is needed.
