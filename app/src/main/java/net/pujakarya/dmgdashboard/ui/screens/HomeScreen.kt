@@ -43,6 +43,7 @@ import net.pujakarya.dmgdashboard.ui.Links
 import net.pujakarya.dmgdashboard.ui.LocalLang
 import net.pujakarya.dmgdashboard.ui.components.DropdownPill
 import net.pujakarya.dmgdashboard.ui.components.EmptyState
+import net.pujakarya.dmgdashboard.ui.components.ErSplitTile
 import net.pujakarya.dmgdashboard.ui.components.KpiFlow
 import net.pujakarya.dmgdashboard.ui.components.LegendRow
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
@@ -198,6 +199,15 @@ private fun KeySummaryCard(month: MonthData) {
                 Triple("Story", Fmt.num(t.stories.toDouble(), lang), tr("jumlah saja", "count only")),
             ),
         )
+        if (t.organic == null) {
+            NoteBanner(
+                tr(
+                    "Data bulan ini masih dari engine versi lama, jadi angka Organik vs Paid Boost belum tersedia. Perbarui Code.gs di Apps Script lalu jalankan rebuildAll.",
+                    "This month's data is still from the old engine, so Organic vs Paid Boost numbers aren't available yet. Update Code.gs in Apps Script, then run rebuildAll.",
+                ),
+                warn = true,
+            )
+        }
         val org = t.organic
         val paid = t.paidBoost
         if (org != null && paid != null && paid.contents > 0) {
@@ -258,7 +268,7 @@ private fun CreatorCard(month: MonthData, key: String, onClick: () -> Unit) {
                 Triple(tr("Rata-rata ER", "Average ER"), Fmt.pct(m.avgEr, lang), tr("organik + paid", "organic + paid")),
             ),
             valueColor = pal.onContainer,
-        )
+        ) { ErSplitTile(m.organic?.avgEr, m.paidBoost?.avgEr, m.paidBoost?.contents ?: 0) }
         Text(tr("Organik vs Paid Boost", "Organic vs Paid Boost"), style = MaterialTheme.typography.labelLarge, color = pal.onContainer)
         OrganicPaidTable(m, compact = true)
         val views = Platforms.own.map { p -> p to (c.metrics.byPlatform.firstOrNull { it.platform == p }?.metrics?.views ?: 0.0) }

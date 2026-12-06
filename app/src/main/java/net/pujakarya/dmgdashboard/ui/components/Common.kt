@@ -130,9 +130,28 @@ fun KpiTile(label: String, value: String, modifier: Modifier = Modifier, hint: S
 
 /** Flowing grid of KPI tiles; wraps naturally on the cover screen and spreads out on the inner screen. */
 @Composable
-fun KpiFlow(items: List<Triple<String, String, String?>>, valueColor: Color = Neutral.Text) {
+fun KpiFlow(items: List<Triple<String, String, String?>>, valueColor: Color = Neutral.Text, extra: @Composable () -> Unit = {}) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
         items.forEach { (label, value, hint) -> KpiTile(label, value, hint = hint, valueColor = valueColor) }
+        extra()
+    }
+}
+
+val ErOrganicColor = Color(0xFF16A34A)  // bright "stock up" green
+val ErPaidColor = Color(0xFF991B1B)     // dark red
+
+/** Average ER split, shown right next to the holistic Average ER tile. */
+@Composable
+fun ErSplitTile(organicEr: Double?, paidEr: Double?, paidPosts: Int) {
+    val lang = net.pujakarya.dmgdashboard.ui.LocalLang.current
+    Column(Modifier.widthIn(min = 140.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(net.pujakarya.dmgdashboard.ui.tr("Rata-rata ER Organik", "Organic avg ER"), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, maxLines = 1)
+        Text(net.pujakarya.dmgdashboard.ui.Fmt.pct(organicEr, lang), style = Numeric.merge(MaterialTheme.typography.titleLarge), color = ErOrganicColor, maxLines = 1)
+    }
+    Column(Modifier.widthIn(min = 140.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(net.pujakarya.dmgdashboard.ui.tr("Rata-rata ER Paid Boost", "Paid Boost avg ER"), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, maxLines = 1)
+        Text(if (paidPosts > 0) net.pujakarya.dmgdashboard.ui.Fmt.pct(paidEr, lang) else "-", style = Numeric.merge(MaterialTheme.typography.titleLarge), color = ErPaidColor, maxLines = 1)
+        Text("$paidPosts " + net.pujakarya.dmgdashboard.ui.tr("konten paid", "paid posts"), style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted, maxLines = 1)
     }
 }
 

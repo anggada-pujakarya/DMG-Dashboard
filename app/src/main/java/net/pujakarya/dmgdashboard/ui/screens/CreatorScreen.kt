@@ -55,6 +55,7 @@ import net.pujakarya.dmgdashboard.ui.Links
 import net.pujakarya.dmgdashboard.ui.LocalLang
 import net.pujakarya.dmgdashboard.ui.components.AiBox
 import net.pujakarya.dmgdashboard.ui.components.EmptyState
+import net.pujakarya.dmgdashboard.ui.components.ErSplitTile
 import net.pujakarya.dmgdashboard.ui.components.HBarChart
 import net.pujakarya.dmgdashboard.ui.components.KpiFlow
 import net.pujakarya.dmgdashboard.ui.components.LegendRow
@@ -149,7 +150,7 @@ private fun CreatorSummaryCard(month: MonthData, c: CreatorBlock, pal: CreatorPa
                 Triple(tr("Konten tayang", "Published"), "${m.contents}", "+ ${m.stories} Story"),
             ),
             valueColor = pal.onContainer,
-        )
+        ) { ErSplitTile(m.organic?.avgEr, m.paidBoost?.avgEr, m.paidBoost?.contents ?: 0) }
         if (m.pending > 0) NoteBanner(tr("${m.pending} konten belum diisi metriknya; ditampilkan sebagai \"-\" dan belum ikut dihitung.", "${m.pending} posts have no metrics yet; shown as \"-\" and not counted yet."))
     }
 }
