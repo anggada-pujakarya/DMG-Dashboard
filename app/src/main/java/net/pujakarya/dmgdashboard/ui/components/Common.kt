@@ -140,18 +140,23 @@ fun KpiFlow(items: List<Triple<String, String, String?>>, valueColor: Color = Ne
 val ErOrganicColor = Color(0xFF16A34A)  // bright "stock up" green
 val ErPaidColor = Color(0xFF991B1B)     // dark red
 
-/** Average ER split, shown right next to the holistic Average ER tile. */
+/** One row, three equal columns: Average ER | Organic avg ER (green) | Paid Boost avg ER (dark red). Never wraps. */
 @Composable
-fun ErSplitTile(organicEr: Double?, paidEr: Double?, paidPosts: Int) {
+fun ErRow(avgEr: Double?, organicEr: Double?, paidEr: Double?, paidPosts: Int, valueColor: Color = Neutral.Text) {
     val lang = net.pujakarya.dmgdashboard.ui.LocalLang.current
-    Column(Modifier.widthIn(min = 140.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(net.pujakarya.dmgdashboard.ui.tr("Rata-rata ER Organik", "Organic avg ER"), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, maxLines = 1)
-        Text(net.pujakarya.dmgdashboard.ui.Fmt.pct(organicEr, lang), style = Numeric.merge(MaterialTheme.typography.titleLarge), color = ErOrganicColor, maxLines = 1)
+    @Composable
+    fun cell(mod: Modifier, label: String, value: String, color: Color, hint: String?) {
+        Column(mod, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, maxLines = 2)
+            Text(value, style = Numeric.merge(MaterialTheme.typography.titleLarge), color = color, maxLines = 1)
+            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted, maxLines = 1)
+        }
     }
-    Column(Modifier.widthIn(min = 140.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(net.pujakarya.dmgdashboard.ui.tr("Rata-rata ER Paid Boost", "Paid Boost avg ER"), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, maxLines = 1)
-        Text(if (paidPosts > 0) net.pujakarya.dmgdashboard.ui.Fmt.pct(paidEr, lang) else "-", style = Numeric.merge(MaterialTheme.typography.titleLarge), color = ErPaidColor, maxLines = 1)
-        Text("$paidPosts " + net.pujakarya.dmgdashboard.ui.tr("konten paid", "paid posts"), style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted, maxLines = 1)
+    val t = { id: String, en: String -> if (lang == net.pujakarya.dmgdashboard.ui.Lang.EN) en else id }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        cell(Modifier.weight(1f), t("Rata-rata ER", "Average ER"), net.pujakarya.dmgdashboard.ui.Fmt.pct(avgEr, lang), valueColor, t("organik + paid", "organic + paid"))
+        cell(Modifier.weight(1f), t("ER Organik", "Organic avg ER"), net.pujakarya.dmgdashboard.ui.Fmt.pct(organicEr, lang), ErOrganicColor, null)
+        cell(Modifier.weight(1f), t("ER Paid Boost", "Paid Boost avg ER"), if (paidPosts > 0) net.pujakarya.dmgdashboard.ui.Fmt.pct(paidEr, lang) else "-", ErPaidColor, "$paidPosts " + t("konten paid", "paid posts"))
     }
 }
 

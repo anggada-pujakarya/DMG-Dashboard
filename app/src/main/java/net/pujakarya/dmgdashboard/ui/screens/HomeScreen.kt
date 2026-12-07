@@ -43,7 +43,7 @@ import net.pujakarya.dmgdashboard.ui.Links
 import net.pujakarya.dmgdashboard.ui.LocalLang
 import net.pujakarya.dmgdashboard.ui.components.DropdownPill
 import net.pujakarya.dmgdashboard.ui.components.EmptyState
-import net.pujakarya.dmgdashboard.ui.components.ErSplitTile
+import net.pujakarya.dmgdashboard.ui.components.ErRow
 import net.pujakarya.dmgdashboard.ui.components.KpiFlow
 import net.pujakarya.dmgdashboard.ui.components.LegendRow
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
@@ -265,10 +265,10 @@ private fun CreatorCard(month: MonthData, key: String, onClick: () -> Unit) {
                 Triple("Views", Fmt.compact(m.views, lang), null),
                 Triple("Engagement", Fmt.compact(m.engagements, lang), null),
                 Triple(tr("Konten", "Content"), Fmt.num(m.contents.toDouble(), lang), "+ ${m.stories} Story"),
-                Triple(tr("Rata-rata ER", "Average ER"), Fmt.pct(m.avgEr, lang), tr("organik + paid", "organic + paid")),
             ),
             valueColor = pal.onContainer,
-        ) { ErSplitTile(m.organic?.avgEr, m.paidBoost?.avgEr, m.paidBoost?.contents ?: 0) }
+        )
+        ErRow(m.avgEr, m.organic?.avgEr, m.paidBoost?.avgEr, m.paidBoost?.contents ?: 0, pal.onContainer)
         Text(tr("Organik vs Paid Boost", "Organic vs Paid Boost"), style = MaterialTheme.typography.labelLarge, color = pal.onContainer)
         OrganicPaidTable(m, compact = true)
         val views = Platforms.own.map { p -> p to (c.metrics.byPlatform.firstOrNull { it.platform == p }?.metrics?.views ?: 0.0) }
