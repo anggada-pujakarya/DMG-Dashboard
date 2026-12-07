@@ -114,10 +114,24 @@ const UrlFetchApp = { fetch: (url, opts) => {
   }
   return ok({ candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] } }] });
 } };
+function sheetObj(rows) {
+  const width = () => Math.max(0, ...rows.map(r => r.length));
+  return {
+    getLastColumn: () => width(),
+    getLastRow: () => rows.length,
+    getRange: (r, c, nr = 1, nc = 1) => ({
+      getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => ((rows[r - 1 + i] || [])[c - 1 + j]) ?? '')),
+      getDisplayValues() { return this.getValues().map(row => row.map(v => String(v))); },
+      getDisplayValue: () => String(((rows[r - 1] || [])[c - 1]) ?? ''),
+      setValue: v => { while (rows.length < r) rows.push([]); const row = rows[r - 1]; while (row.length < c) row.push(''); row[c - 1] = v; },
+    }),
+  };
+}
+const SpreadsheetApp = { openById: id => ({ getSheetByName: t => (files[id].tabs[t] ? sheetObj(files[id].tabs[t]) : null) }), flush: () => {} };
 const ContentService = { createTextOutput: s => ({ content: s, setMimeType() { return this; } }), MimeType: { JSON: 'json' } };
 const logs = [];
 const ctx = {
-  console, PropertiesService, LockService, ScriptApp, DriveApp, Sheets, UrlFetchApp, ContentService, Logger: { log: m => logs.push(String(m)) },
+  console, SpreadsheetApp, PropertiesService, LockService, ScriptApp, DriveApp, Sheets, UrlFetchApp, ContentService, Logger: { log: m => logs.push(String(m)) },
   Utilities: { sleep: () => {} }, MimeType: { GOOGLE_SHEETS: SHEET_MIME },
 };
 vm.createContext(ctx);
@@ -245,9 +259,49 @@ test('ideas: pool skipped, foreign tabs skipped, sheet status respected, never a
   assert.strictEqual(byTitle('Ide belum jalan').proposedYm, '202611');
 });
 
+test('setIdeas (POST): writes every copy in the sheet language, adds link, updates ideas.json', () => {
+  files.ideaD2 = { id: 'ideaD2', name: 'Content Ideas December 2026 - Paman Dedy', parent: 'IDEAS', mime: SHEET_MIME, updated: new Date(), created: new Date(),
+    tabs: { 'Dedy - 100 Content Ideas': [['BANK'], [], ['No.', 'Rubrik / Series', 'Judul / Working Title', 'Format'], ['1', 'Bedah', 'Ide belum jalan', 'Short']] } };
+  ctx.CONFIG.TIME_BUDGET_MS = 3.5 * 60 * 1000;
+  ctx.resumeNow();
+  const post = body => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(body) } }).content);
+  const ideas = get({ action: 'ideas', code: propsMap.ACCESS_CODE }).ideas;
+  const pending = ideas.find(i => i.title === 'Ide belum jalan');
+  const anya = ideas.find(i => i.title === 'Anya art tutorial');
+  assert.strictEqual(post({ code: 'nope', action: 'setIdeas', changes: [] }).error, 'UNAUTHORIZED');
+  const r = post({ code: propsMap.ACCESS_CODE, action: 'setIdeas', changes: [
+    { id: pending.id, status: 'PUBLISHED', link: 'https://youtu.be/d9' },
+    { id: anya.id, status: 'ADAPTED' },
+    { id: 'Ixxxx', status: 'PUBLISHED' },
+  ] });
+  assert.strictEqual(r.updated, 2);
+  assert.strictEqual(r.rows, 3, 'Nov + Dec copies of the Dedy idea, plus the Anya row');
+  assert.strictEqual(r.failed.length, 1);
+  const novTab = files.ideaD.tabs['Dedy - Content Ideas'];
+  const row = novTab.find(x => x[2] === 'Ide belum jalan');
+  assert.strictEqual(row[7], 'Dipublikasi', 'Indonesian sheet gets Indonesian word');
+  assert.ok(String(row[8]).includes('https://youtu.be/d9'));
+  const decTab = files.ideaD2.tabs['Dedy - 100 Content Ideas'];
+  assert.strictEqual(decTab[2][4], 'Status', 'missing Status column created');
+  assert.strictEqual(decTab[3][4], 'Dipublikasi');
+  assert.strictEqual(decTab[2][5], 'Link Tayang');
+  const anyaRow = files.ideaA.tabs['Anya - Content Ideas'].find(x => x[2] === 'Anya art tutorial');
+  assert.strictEqual(anyaRow[4], 'Adapted', 'English sheet gets English word');
+  const after = get({ action: 'ideas', code: propsMap.ACCESS_CODE }).ideas.find(i => i.id === pending.id);
+  assert.strictEqual(after.status, 'PUBLISHED');
+  assert.strictEqual(after.links[0].url, 'https://youtu.be/d9');
+  assert.strictEqual(get({ action: 'log', code: propsMap.ACCESS_CODE }).entries[0].trigger, 'IDEAS');
+  // the next normal run reads the sheets back and agrees
+  files.ideaD.updated = new Date();
+  ctx.resumeNow();
+  const again = get({ action: 'ideas', code: propsMap.ACCESS_CODE }).ideas.find(i => i.id === pending.id);
+  assert.strictEqual(again.status, 'PUBLISHED');
+});
+
 test('log entry written with bilingual summary', () => {
   const log = get({ action: 'log', code: code() });
-  assert.strictEqual(log.entries.length, 1);
+  const first = log.entries[log.entries.length - 1];
+  log.entries = [first];
   assert.strictEqual(log.entries[0].status, 'SUCCESS');
   assert.ok(/Berhasil\. Memindai 3 Campaign Tracker/.test(log.entries[0].summary.id), log.entries[0].summary.id);
   assert.ok(/Success\. Scanned 3 Campaign Trackers/.test(log.entries[0].summary.en));

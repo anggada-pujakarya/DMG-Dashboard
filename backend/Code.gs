@@ -14,7 +14,7 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.1.1';
+var ENGINE_VERSION = '1.2.0';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -717,7 +717,8 @@ function parseIdeaValues_(values, creator, ym, source) {
       sheetLinks: extractUrls_(hasil + ' ' + clean_(cell_(row, header.idx.notes))),
       sheetClass: classifySheetStatus_(status, hasil),
       source: source.name,
-      sourceUrl: source.url
+      sourceUrl: source.url,
+      locs: source.sid ? [{ sid: source.sid, tab: source.tab, headerRow: header.row }] : []
     });
   }
   return out;
@@ -741,6 +742,9 @@ function dedupeIdeas_(ideas) {
     var best = (CLASS_RANK_[it.sheetClass] > CLASS_RANK_[merged.sheetClass]) ? it : merged;
     merged.sheetStatus = best.sheetStatus; merged.sheetResult = best.sheetResult; merged.sheetClass = best.sheetClass;
     merged.sheetLinks = best.sheetLinks;
+    merged.locs = (cur.locs || []).concat(it.locs || []).filter(function (l, i, arr) {
+      return arr.findIndex(function (x) { return x.sid === l.sid && x.tab === l.tab; }) === i;
+    });
     map[key] = merged;
   });
   return order.map(function (k) {
@@ -1338,7 +1342,7 @@ function collectIdeas_() {
     if (!eligible.length) return;
     var values = sheetValues_(f.id, eligible.map(function (e) { return e.title; }));
     eligible.forEach(function (e) {
-      var rows = parseIdeaValues_(values[e.title] || [], e.creator, meta.ym, { name: f.name, url: f.url });
+      var rows = parseIdeaValues_(values[e.title] || [], e.creator, meta.ym, { name: f.name, url: f.url, sid: f.id, tab: e.title });
       if (rows.length) sources++;
       all = all.concat(rows);
     });
@@ -1363,6 +1367,9 @@ function stepIdeas_(job) {
   var counts = {};
   final.forEach(function (x) { var k = x.creator + ':' + x.status; counts[k] = (counts[k] || 0) + 1; });
   writeData_('ideas.json', { ok: true, generatedAt: isoJakarta_(new Date()), ideas: final, counts: counts });
+  var locs = {};
+  collected.ideas.forEach(function (it) { locs[it.id] = it.locs || []; });
+  writeData_('ideas_locs.json', locs);
   job.stats.ideas = final.length;
   job.stats.ideaCounts = counts;
   job.stats.ideaSources = collected.sources;
@@ -1581,6 +1588,123 @@ function requestManualRefresh_() {
     return { ok: true, accepted: true, reason: null, quota: quota_(), job: jobPublic_() };
   } finally {
     lock.releaseLock();
+  }
+}
+
+/* ---------- Idea status write-back (from the app) ---------- */
+
+var STATUS_WORDS_ = {
+  EN: { PUBLISHED: 'Published', ADAPTED: 'Adapted', REJECTED: 'Rejected', PENDING: 'Pending' },
+  ID: { PUBLISHED: 'Dipublikasi', ADAPTED: 'Disesuaikan', REJECTED: 'Ditolak', PENDING: 'Diusulkan' }
+};
+
+/** A sheet is Indonesian when its header uses Indonesian labels (Judul, Rubrik, Catatan...). */
+function headerLang_(header) {
+  var h = header.map(norm_).join(' | ');
+  return /JUDUL|RUBRIK|CATATAN|KATEGORI/.test(h) ? 'ID' : 'EN';
+}
+
+function cleanLink_(link) {
+  var u = String(link || '').trim();
+  return /^https?:\/\/\S+$/i.test(u) ? u : '';
+}
+
+/** Writes one idea's status (and optional link) into every row of one sheet tab whose title matches. */
+function writeIdeaToSheet_(cache, loc, title, status, link) {
+  var ss = cache[loc.sid] || (cache[loc.sid] = SpreadsheetApp.openById(loc.sid));
+  var sh = ss.getSheetByName(loc.tab);
+  if (!sh) throw new Error('tab "' + loc.tab + '" not found');
+  var hr = (loc.headerRow || 0) + 1;
+  var lastCol = sh.getLastColumn();
+  var header = sh.getRange(hr, 1, 1, lastCol).getValues()[0];
+  var idx = mapIdeaHeader_(header);
+  if (idx.title === undefined) throw new Error('title column not found in "' + loc.tab + '"');
+  var lang = headerLang_(header);
+  if (idx.status === undefined) { sh.getRange(hr, lastCol + 1).setValue('Status'); idx.status = lastCol; lastCol++; }
+  if (link && idx.hasil === undefined) { sh.getRange(hr, lastCol + 1).setValue(lang === 'ID' ? 'Link Tayang' : 'Post Link'); idx.hasil = lastCol; lastCol++; }
+  var lastRow = sh.getLastRow();
+  if (lastRow <= hr) return 0;
+  var titles = sh.getRange(hr + 1, idx.title + 1, lastRow - hr, 1).getDisplayValues();
+  var target = normTitle_(title);
+  var n = 0;
+  for (var i = 0; i < titles.length; i++) {
+    if (normTitle_(titles[i][0]) !== target) continue;
+    var r = hr + 1 + i;
+    sh.getRange(r, idx.status + 1).setValue(STATUS_WORDS_[lang][status]);
+    if (link) {
+      var cell = sh.getRange(r, idx.hasil + 1);
+      var cur = String(cell.getDisplayValue() || '').trim();
+      if (cur.indexOf(link) < 0) cell.setValue(cur ? cur + ' ' + link : link);
+    }
+    n++;
+  }
+  return n;
+}
+
+/** changes = [{ id, status: PUBLISHED|ADAPTED|REJECTED|PENDING, link? }] — updates every copy of each idea. */
+function applyIdeaChanges_(changes) {
+  var locsById = readData_('ideas_locs.json', {});
+  var doc = readData_('ideas.json', { ok: true, ideas: [] });
+  var byId = {};
+  doc.ideas.forEach(function (i) { byId[i.id] = i; });
+  var cache = {};
+  var res = { ok: true, updated: 0, rows: 0, failed: [] };
+  (changes || []).slice(0, 100).forEach(function (ch) {
+    var st = String(ch.status || '').toUpperCase();
+    var idea = byId[ch.id];
+    var locs = locsById[ch.id] || [];
+    if (!idea) { res.failed.push({ id: ch.id, error: 'IDEA_NOT_FOUND' }); return; }
+    if (!STATUS_WORDS_.EN[st]) { res.failed.push({ id: ch.id, title: idea.title, error: 'BAD_STATUS' }); return; }
+    if (!locs.length) { res.failed.push({ id: ch.id, title: idea.title, error: 'NO_SHEET_LOCATION' }); return; }
+    var link = (st === 'PUBLISHED' || st === 'ADAPTED') ? cleanLink_(ch.link) : '';
+    var rows = 0;
+    var errors = [];
+    locs.forEach(function (loc) {
+      try { rows += writeIdeaToSheet_(cache, loc, idea.title, st, link); } catch (e) { errors.push(e && e.message ? e.message : String(e)); }
+    });
+    if (!rows) { res.failed.push({ id: ch.id, title: idea.title, error: errors.join('; ') || 'ROW_NOT_FOUND' }); return; }
+    res.updated++;
+    res.rows += rows;
+    idea.status = st;
+    idea.sheetStatus = STATUS_WORDS_.EN[st];
+    if (st === 'PUBLISHED' || st === 'ADAPTED') {
+      if (link && !idea.links.some(function (l) { return l.url === link; })) idea.links.push({ platform: platformFromUrl_(link), url: link });
+    } else {
+      idea.links = [];
+      idea.executedYm = null;
+    }
+  });
+  SpreadsheetApp.flush();
+  doc.generatedAt = isoJakarta_(new Date());
+  writeData_('ideas.json', doc);
+  var log = readData_('log.json', { entries: [] });
+  log.entries.unshift({
+    at: isoJakarta_(new Date()), trigger: 'IDEAS', status: res.failed.length ? (res.updated ? 'PARTIAL' : 'FAILED') : 'SUCCESS',
+    summary: {
+      id: 'Status ide diperbarui dari aplikasi: ' + res.updated + ' ide (' + res.rows + ' baris sheet)' + (res.failed.length ? ', ' + res.failed.length + ' gagal.' : '.'),
+      en: 'Idea statuses updated from the app: ' + res.updated + ' ideas (' + res.rows + ' sheet rows)' + (res.failed.length ? ', ' + res.failed.length + ' failed.' : '.')
+    },
+    errors: res.failed.map(function (f) { return (f.title || f.id) + ': ' + f.error; }).slice(0, 8), aiCalls: 0
+  });
+  log.entries = log.entries.slice(0, CONFIG.LOG_KEEP);
+  writeData_('log.json', log);
+  return res;
+}
+
+/** POST endpoint (JSON body) used for writes. */
+function doPost(e) {
+  try {
+    var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    var code = props_().getProperty('ACCESS_CODE');
+    if (!code || String(body.code || '').trim().toUpperCase() !== code.toUpperCase()) return json_({ ok: false, error: 'UNAUTHORIZED' });
+    if (body.action === 'setIdeas') {
+      var lock = LockService.getScriptLock();
+      if (!lock.tryLock(20000)) return json_({ ok: false, error: 'BUSY' });
+      try { return json_(applyIdeaChanges_(body.changes)); } finally { lock.releaseLock(); }
+    }
+    return json_({ ok: false, error: 'UNKNOWN_ACTION' });
+  } catch (err) {
+    return json_({ ok: false, error: String(err && err.message ? err.message : err) });
   }
 }
 

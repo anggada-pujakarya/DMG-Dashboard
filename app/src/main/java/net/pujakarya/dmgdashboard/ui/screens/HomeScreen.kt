@@ -76,7 +76,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
             lang = lang,
             onLang = vm::setLang,
             below = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (months.isNotEmpty()) {
                         DropdownPill(
                             label = Fmt.ym(selected?.ym ?: state.selectedYm, lang),
@@ -86,6 +86,8 @@ fun HomeScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
                         )
                     }
                     if (state.monthLoading || state.indexLoading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.weight(1f))
+                    UpdateControls(state, vm)
                 }
             },
         )
@@ -155,20 +157,6 @@ private fun SyncCard(state: UiState, vm: AppViewModel) {
                 style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary,
             )
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = vm::manualRefresh,
-                enabled = remaining > 0 && !running && !state.requestingRefresh && idx != null,
-                colors = ButtonDefaults.buttonColors(containerColor = Neutral.Text),
-            ) {
-                if (state.requestingRefresh) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                else Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(tr("Perbarui sekarang", "Update now"))
-            }
-            val (bg, fg) = if (remaining > 0) StatusColors.OrganicBg to StatusColors.OrganicFg else StatusColors.RejectedBg to StatusColors.RejectedFg
-            Pill(tr("Kuota manual: ", "Manual quota: ") + "$remaining/${quota?.limit ?: 2} " + tr("tersisa hari ini", "left today"), bg, fg)
-        }
         if (running) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text(
@@ -178,6 +166,30 @@ private fun SyncCard(state: UiState, vm: AppViewModel) {
         } else if (quota != null && remaining == 0) {
             Text(tr("Kuota manual hari ini habis. Reset pukul 00:00 WIB.", "Today's manual quota is used up. Resets at 00:00 WIB."), style = MaterialTheme.typography.bodySmall, color = StatusColors.RejectedFg)
         }
+    }
+}
+
+/** Update now + manual quota, placed top-right in the header across from the month selector. */
+@Composable
+private fun UpdateControls(state: UiState, vm: AppViewModel) {
+    val idx = state.index
+    val quota = idx?.quota
+    val running = state.polling || idx?.job?.running == true
+    val remaining = quota?.remaining ?: 0
+    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Button(
+            onClick = vm::manualRefresh,
+            enabled = remaining > 0 && !running && !state.requestingRefresh && idx != null,
+            colors = ButtonDefaults.buttonColors(containerColor = Neutral.Text),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+        ) {
+            if (state.requestingRefresh || running) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+            else Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(tr("Perbarui", "Update now"), style = MaterialTheme.typography.labelLarge)
+        }
+        val fg = if (remaining > 0) StatusColors.OrganicFg else StatusColors.RejectedFg
+        Text(tr("Kuota: ", "Quota: ") + "$remaining/${quota?.limit ?: 2} " + tr("hari ini", "today"), style = MaterialTheme.typography.labelSmall, color = fg)
     }
 }
 

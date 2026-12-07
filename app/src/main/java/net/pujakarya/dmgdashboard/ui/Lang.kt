@@ -176,6 +176,7 @@ object Fmt {
         "AUTO" -> if (lang == Lang.EN) "Auto (Fri 17:00 WIB)" else "Otomatis (Jum 17:00 WIB)"
         "MANUAL" -> "Manual"
         "SETUP" -> if (lang == Lang.EN) "Initial setup" else "Setup awal"
+        "IDEAS" -> if (lang == Lang.EN) "Idea status edit" else "Edit status ide"
         else -> t ?: "-"
     }
 

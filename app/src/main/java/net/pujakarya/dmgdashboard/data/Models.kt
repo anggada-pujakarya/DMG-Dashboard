@@ -236,6 +236,18 @@ data class RefreshResponse(
     val job: JobInfo? = null,
 )
 
+@Serializable
+data class IdeaChange(val id: String, val status: String, val link: String? = null)
+
+@Serializable
+data class SetIdeasRequest(val code: String, val action: String = "setIdeas", val changes: List<IdeaChange>)
+
+@Serializable
+data class IdeaFailure(val id: String? = null, val title: String? = null, val error: String? = null)
+
+@Serializable
+data class SetIdeasResponse(val ok: Boolean = false, val error: String? = null, val updated: Int = 0, val rows: Int = 0, val failed: List<IdeaFailure> = emptyList())
+
 /* ---- GitHub Releases (in-app updater) ---- */
 
 @Serializable

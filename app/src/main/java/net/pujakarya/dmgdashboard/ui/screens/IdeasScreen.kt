@@ -16,7 +16,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.background
+import net.pujakarya.dmgdashboard.data.IdeaChange
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -88,7 +94,7 @@ fun IdeasScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
         )
         LazyVerticalGrid(
             columns = GridCells.Fixed(if (expanded) 2 else 1),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = if (expanded) 24.dp else 16.dp, vertical = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -122,13 +128,35 @@ fun IdeasScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
                     SectionCard { EmptyState(tr("Belum ada data ide", "No idea data yet"), tr("Engine belum memproses file Content Ideas.", "The engine hasn't processed the Content Ideas files yet.")) }
                 }
             }
-            items(filtered.take(limit), key = { it.id }) { IdeaCard(it) }
+            items(filtered.take(limit), key = { it.id }) { idea ->
+                IdeaCard(
+                    idea, state.ideaEdits[idea.id],
+                    onStatus = { st -> vm.editIdea(idea.id, st, null) },
+                    onLink = { l -> vm.editIdea(idea.id, null, l) },
+                )
+            }
             if (filtered.size > limit) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     OutlinedButton(onClick = { limit += 40 }, modifier = Modifier.fillMaxWidth()) {
                         Text(tr("Tampilkan lebih banyak (${filtered.size - limit} lagi)", "Show more (${filtered.size - limit} more)"))
                     }
                 }
+            }
+        }
+        if (state.ideaEdits.isNotEmpty() || state.savingIdeas) {
+            HorizontalDivider(color = Neutral.Border)
+            Row(
+                Modifier.fillMaxWidth().background(Neutral.Surface).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    if (state.savingIdeas) tr("Menyimpan ke sheet…", "Saving to the sheets…")
+                    else tr("${state.ideaEdits.size} perubahan belum disimpan", "${state.ideaEdits.size} unsaved change(s)"),
+                    style = MaterialTheme.typography.labelLarge, color = Neutral.Text, modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = vm::discardIdeaEdits, enabled = !state.savingIdeas) { Text(tr("Batal", "Discard")) }
+                Button(onClick = vm::saveIdeaEdits, enabled = !state.savingIdeas) { Text(tr("Simpan ke sheet", "Save to sheets")) }
             }
         }
     }
@@ -158,7 +186,7 @@ private fun IdeaSummary(ideas: List<Idea>) {
 }
 
 @Composable
-private fun IdeaCard(idea: Idea) {
+private fun IdeaCard(idea: Idea, edit: IdeaChange?, onStatus: (String) -> Unit, onLink: (String) -> Unit) {
     val lang = LocalLang.current
     val ctx = LocalContext.current
     val pal = paletteFor(idea.creator)
@@ -176,6 +204,19 @@ private fun IdeaCard(idea: Idea) {
             style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary,
         )
         idea.note.text(lang)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Neutral.Text) }
+        val shown = edit?.status ?: idea.status
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(tr("Ubah status:", "Set status:"), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary)
+            DropdownPill(Fmt.ideaStatus(shown, lang), STATUSES, { Fmt.ideaStatus(it, lang) }, onStatus)
+            if (edit != null) Pill(tr("Belum disimpan", "Unsaved"), StatusColors.AdaptedBg, StatusColors.AdaptedFg)
+        }
+        if (shown == "PUBLISHED" || shown == "ADAPTED") {
+            OutlinedTextField(
+                value = edit?.link ?: "", onValueChange = onLink, singleLine = true,
+                label = { Text(tr("Link konten (opsional)", "Post link (optional)")) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         if (idea.links.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 idea.links.forEach { l ->

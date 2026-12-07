@@ -272,5 +272,27 @@ fun EmptyState(title: String, body: String) {
     }
 }
 
+/** Card whose body is hidden until the header button is tapped. */
+@Composable
+fun CollapsibleCard(title: String, subtitle: String?, content: @Composable ColumnScope.() -> Unit) {
+    var open by androidx.compose.runtime.saveable.rememberSaveable(title) { mutableStateOf(false) }
+    SectionCard {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { open = !open },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = Neutral.Text)
+                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary)
+            }
+            Text(
+                if (open) net.pujakarya.dmgdashboard.ui.tr("Sembunyikan ▴", "Hide ▴") else net.pujakarya.dmgdashboard.ui.tr("Tampilkan ▾", "Show ▾"),
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        if (open) content()
+    }
+}
+
 @Composable
 fun VSpace(h: Dp) = Spacer(Modifier.height(h))

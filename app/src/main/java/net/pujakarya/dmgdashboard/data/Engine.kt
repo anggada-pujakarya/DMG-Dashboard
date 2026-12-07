@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.pujakarya.dmgdashboard.BuildConfig
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -43,6 +45,19 @@ class EngineClient(private val http: OkHttpClient = Http) {
             }
         }
 }
+
+/** JSON POST (used for writes). Apps Script answers with a redirect that OkHttp follows as GET. */
+suspend fun EngineClient.postRaw(baseUrl: String, body: String, http: OkHttpClient = Http): String =
+    withContext(Dispatchers.IO) {
+        val url = baseUrl.trim().toHttpUrlOrNull() ?: throw EngineException("BAD_URL", "Invalid engine URL")
+        val req = Request.Builder().url(url).post(body.toRequestBody("application/json".toMediaType())).build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw EngineException("HTTP_${resp.code}", "HTTP ${resp.code}")
+            val text = resp.body?.string().orEmpty()
+            if (!text.trimStart().startsWith("{")) throw EngineException("NOT_JSON", "Engine did not return JSON")
+            text
+        }
+    }
 
 /** Tiny file cache so the app opens instantly and works offline with the last data. */
 class DiskCache(context: Context) {

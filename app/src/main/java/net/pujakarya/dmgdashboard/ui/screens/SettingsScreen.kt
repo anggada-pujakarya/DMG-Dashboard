@@ -44,6 +44,7 @@ import net.pujakarya.dmgdashboard.data.LogEntry
 import net.pujakarya.dmgdashboard.ui.Fmt
 import net.pujakarya.dmgdashboard.ui.Links
 import net.pujakarya.dmgdashboard.ui.LocalLang
+import net.pujakarya.dmgdashboard.ui.components.CollapsibleCard
 import net.pujakarya.dmgdashboard.ui.components.LangToggle
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
 import net.pujakarya.dmgdashboard.ui.components.Pill
@@ -100,10 +101,8 @@ private fun LanguageCard(state: UiState, vm: AppViewModel) {
 @Composable
 private fun UpdateLogCard(state: UiState, vm: AppViewModel) {
     val entries = state.log?.entries.orEmpty()
-    SectionCard {
-        SectionTitle(tr("Update Log", "Update Log"), tr("Riwayat pembaruan data (otomatis Jumat 17:00 WIB & manual)", "Data update history (automatic Fri 17:00 WIB & manual)")) {
-            TextButton(onClick = vm::loadLog) { Text(tr("Muat ulang", "Reload")) }
-        }
+    CollapsibleCard(tr("Update Log", "Update Log"), tr("Riwayat pembaruan data (otomatis Jumat 17:00 WIB & manual)", "Data update history (automatic Fri 17:00 WIB & manual)")) {
+        TextButton(onClick = vm::loadLog) { Text(tr("Muat ulang log", "Reload log")) }
         if (state.logLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (entries.isEmpty() && !state.logLoading) Text(tr("Belum ada riwayat.", "No history yet."), style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary)
         entries.take(30).forEachIndexed { i, e ->
@@ -172,8 +171,7 @@ private fun ConnectionCard(state: UiState, vm: AppViewModel) {
     var code by rememberSaveable { mutableStateOf(state.accessCode) }
     var show by remember { mutableStateOf(false) }
     val idx = state.index
-    SectionCard {
-        SectionTitle(tr("Koneksi engine", "Engine connection"), tr("Data diambil dari engine Apps Script milik PUJAKARYA", "Data comes from PUJAKARYA's Apps Script engine"))
+    CollapsibleCard(tr("Koneksi engine", "Engine connection"), tr("Data diambil dari engine Apps Script milik PUJAKARYA", "Data comes from PUJAKARYA's Apps Script engine")) {
         if (idx?.ok == true) {
             Text(
                 tr("Terhubung · engine v", "Connected · engine v") + (idx.engineVersion ?: "-") +

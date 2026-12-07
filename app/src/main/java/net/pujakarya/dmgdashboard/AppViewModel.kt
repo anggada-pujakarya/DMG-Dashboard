@@ -26,6 +26,10 @@ import net.pujakarya.dmgdashboard.data.RefreshResponse
 import net.pujakarya.dmgdashboard.data.StatusResponse
 import net.pujakarya.dmgdashboard.data.UpdateInfo
 import net.pujakarya.dmgdashboard.data.Updater
+import net.pujakarya.dmgdashboard.data.IdeaChange
+import net.pujakarya.dmgdashboard.data.SetIdeasRequest
+import net.pujakarya.dmgdashboard.data.SetIdeasResponse
+import net.pujakarya.dmgdashboard.data.postRaw
 import net.pujakarya.dmgdashboard.ui.Lang
 import java.io.File
 
@@ -67,6 +71,8 @@ data class UiState(
     val compareB: String? = null,
     val compareMonths: Map<String, MonthData> = emptyMap(),
     val compareLoading: Set<String> = emptySet(),
+    val ideaEdits: Map<String, IdeaChange> = emptyMap(),
+    val savingIdeas: Boolean = false,
 )
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -333,6 +339,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(compareMonths = it.compareMonths + (ym to m), compareLoading = it.compareLoading - ym) }
             } catch (e: Throwable) {
                 _state.update { it.copy(compareLoading = it.compareLoading - ym, error = if (fromState == null) errorText(e) else it.error) }
+            }
+        }
+    }
+
+    /* ---------------- Idea status edits (batch write to the sheets) ---------------- */
+
+    fun editIdea(id: String, status: String?, link: String?) {
+        _state.update { st ->
+            val original = st.ideas?.ideas?.firstOrNull { it.id == id }
+            val newStatus = status ?: st.ideaEdits[id]?.status ?: original?.status ?: "PENDING"
+            val newLink = link ?: st.ideaEdits[id]?.link
+            val unchanged = original != null && newStatus == original.status && newLink.isNullOrBlank()
+            st.copy(ideaEdits = if (unchanged) st.ideaEdits - id else st.ideaEdits + (id to IdeaChange(id, newStatus, newLink?.trim()?.ifBlank { null })))
+        }
+    }
+
+    fun discardIdeaEdits() = _state.update { it.copy(ideaEdits = emptyMap()) }
+
+    fun saveIdeaEdits() {
+        val st = _state.value
+        if (st.ideaEdits.isEmpty() || st.savingIdeas) return
+        viewModelScope.launch {
+            _state.update { it.copy(savingIdeas = true) }
+            try {
+                val body = AppJson.encodeToString(SetIdeasRequest.serializer(), SetIdeasRequest(st.accessCode, changes = st.ideaEdits.values.toList()))
+                val raw = engine.postRaw(st.engineUrl, body)
+                val r = withContext(Dispatchers.Default) { AppJson.decodeFromString(SetIdeasResponse.serializer(), raw) }
+                if (!r.ok) throw EngineException(r.error ?: "ERROR", r.error ?: "ERROR")
+                val failedIds = r.failed.mapNotNull { it.id }.toSet()
+                _state.update {
+                    it.copy(
+                        savingIdeas = false,
+                        ideaEdits = it.ideaEdits.filterKeys { k -> k in failedIds },
+                        message = t("Tersimpan ke sheet: ${r.updated} ide (${r.rows} baris).", "Saved to the sheets: ${r.updated} ideas (${r.rows} rows).") +
+                            if (r.failed.isNotEmpty()) t(" ${r.failed.size} gagal: ", " ${r.failed.size} failed: ") + r.failed.joinToString("; ") { f -> (f.title ?: f.id ?: "?") + " (" + (f.error ?: "") + ")" } else "",
+                    )
+                }
+                loadIdeas()
+                loadLog()
+            } catch (e: Throwable) {
+                _state.update { it.copy(savingIdeas = false, message = errorText(e)) }
             }
         }
     }
