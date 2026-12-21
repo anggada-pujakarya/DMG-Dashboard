@@ -9,12 +9,14 @@
  *  - Uses the Gemini API only for words: key summary, "what / why / tip" notes (ID + EN),
  *    and matching content ideas to published posts. Ideas are never auto-rejected.
  *  - Runs automatically every Friday 17:00 WIB, plus max 2 manual refreshes per day (shared by all phones).
- *  - Serves JSON to the Android app through a web app protected by an access code.
+ *  - Serves JSON to the Android app and the client website (web/) through a web app protected by an access code.
+ *  - Takes the client's idea decisions (Approved / Adjusted / On hold / Rejected) from the website and writes
+ *    them to the "Keputusan Klien" / "Client Decision" columns, separate from the team's Status column.
  *
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.2.0';
+var ENGINE_VERSION = '1.3.0';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -644,7 +646,11 @@ function mapIdeaHeader_(row) {
   for (var i = 0; i < row.length; i++) {
     var n = norm_(row[i]);
     if (!n) continue;
-    if (/^NO\.?$/.test(n)) set('no', i);
+    // Client decision columns first: "Waktu Keputusan" / "Catatan Klien" would otherwise match other patterns.
+    if (/WAKTU KEPUTUSAN|DECIDED AT|DECISION DATE/.test(n)) set('decidedAt', i);
+    else if (/CATATAN KLIEN|CLIENT NOTE/.test(n)) set('decisionNote', i);
+    else if (/KEPUTUSAN|CLIENT DECISION/.test(n)) set('decision', i);
+    else if (/^NO\.?$/.test(n)) set('no', i);
     else if (/JUDUL|WORKING TITLE|^TITLE/.test(n)) set('title', i);
     else if (/RUBRI|SERIES|CATEGORY|KATEGORI/.test(n)) set('rubric', i);
     else if (/^FORMAT/.test(n)) set('format', i);
@@ -662,6 +668,17 @@ function classifyText_(s) {
   if (/penyesuaian|adjusted|overhaul|reversed|dibalik|disesuaikan|adapted|pivoted/.test(s)) return 'ADAPTED';
   if (/akurat sesuai|accurately aligned|sudah tayang|tayang|dipublikasi|publikasi|published|tervalidasi|validated|dieksekusi|executed/.test(s)) return 'PUBLISHED';
   return 'PENDING';
+}
+
+/** Client decision words (ID or EN) -> APPROVED | ADJUSTED | ON_HOLD | REJECTED, or null when blank/unknown. */
+function classifyDecision_(s) {
+  s = String(s || '').toLowerCase().trim();
+  if (!s || s === '-') return null;
+  if (/ditolak|reject/.test(s)) return 'REJECTED';
+  if (/ditunda|on ?hold|postpone|tunda/.test(s)) return 'ON_HOLD';
+  if (/disesuaikan|adjust|revisi|revise/.test(s)) return 'ADJUSTED';
+  if (/disetujui|approv|setuju|\bok\b/.test(s)) return 'APPROVED';
+  return null;
 }
 
 /** The Status column decides; older rows that only explain the outcome in "Hasil Pertimbangan" are still understood. */
@@ -716,6 +733,9 @@ function parseIdeaValues_(values, creator, ym, source) {
       sheetResult: hasil.slice(0, 500) || null,
       sheetLinks: extractUrls_(hasil + ' ' + clean_(cell_(row, header.idx.notes))),
       sheetClass: classifySheetStatus_(status, hasil),
+      decision: classifyDecision_(cell_(row, header.idx.decision)),
+      decisionNote: clean_(cell_(row, header.idx.decisionNote)).slice(0, 500) || null,
+      decidedAt: clean_(cell_(row, header.idx.decidedAt)) || null,
       source: source.name,
       sourceUrl: source.url,
       locs: source.sid ? [{ sid: source.sid, tab: source.tab, headerRow: header.row }] : []
@@ -742,6 +762,9 @@ function dedupeIdeas_(ideas) {
     var best = (CLASS_RANK_[it.sheetClass] > CLASS_RANK_[merged.sheetClass]) ? it : merged;
     merged.sheetStatus = best.sheetStatus; merged.sheetResult = best.sheetResult; merged.sheetClass = best.sheetClass;
     merged.sheetLinks = best.sheetLinks;
+    // Client decision: the copy that has one wins; with two, the later decision time wins.
+    var dsrc = !merged.decision ? it : (!it.decision ? merged : (String(it.decidedAt || '') > String(merged.decidedAt || '') ? it : merged));
+    merged.decision = dsrc.decision || null; merged.decisionNote = dsrc.decisionNote || null; merged.decidedAt = dsrc.decidedAt || null;
     merged.locs = (cur.locs || []).concat(it.locs || []).filter(function (l, i, arr) {
       return arr.findIndex(function (x) { return x.sid === l.sid && x.tab === l.tab; }) === i;
     });
@@ -1392,8 +1415,13 @@ function resolveSheetIdea_(it, byUrl) {
   return {
     id: it.id, creator: it.creator, proposedYm: it.proposedYm, title: it.title, rubric: it.rubric, format: it.format,
     angle: it.angle, sheetStatus: it.sheetStatus, status: status, executedYm: executedYm, links: links.slice(0, 6),
-    note: note ? { id: note, en: note } : null, source: it.source, sourceUrl: it.sourceUrl
+    note: note ? { id: note, en: note } : null, source: it.source, sourceUrl: it.sourceUrl,
+    decision: decisionOf_(it)
   };
+}
+
+function decisionOf_(it) {
+  return it.decision ? { status: it.decision, note: it.decisionNote || null, at: it.decidedAt || null } : null;
 }
 
 /** Keeps cached AI match but refreshes sheet-derived fields (title edits, status changes are re-queued anyway). */
@@ -1402,6 +1430,7 @@ function mergeIdeaFresh_(it, cached) {
   out.title = it.title; out.rubric = it.rubric; out.format = it.format; out.angle = it.angle;
   out.sheetStatus = it.sheetStatus; out.proposedYm = it.proposedYm; out.source = it.source; out.sourceUrl = it.sourceUrl;
   if (it.sheetClass === 'REJECTED') { out.status = 'REJECTED'; out.links = []; out.executedYm = null; }
+  out.decision = decisionOf_(it);
   return out;
 }
 
@@ -1691,6 +1720,99 @@ function applyIdeaChanges_(changes) {
   return res;
 }
 
+/* ---------- Client decisions (from the website) ---------- */
+
+var DECISION_WORDS_ = {
+  EN: { APPROVED: 'Approved', ADJUSTED: 'Adjusted', ON_HOLD: 'On hold', REJECTED: 'Rejected', NONE: '' },
+  ID: { APPROVED: 'Disetujui', ADJUSTED: 'Disesuaikan', ON_HOLD: 'Ditunda', REJECTED: 'Ditolak', NONE: '' }
+};
+var DECISION_HEADERS_ = {
+  EN: { decision: 'Client Decision', decisionNote: 'Client Note', decidedAt: 'Decided At' },
+  ID: { decision: 'Keputusan Klien', decisionNote: 'Catatan Klien', decidedAt: 'Waktu Keputusan' }
+};
+
+/** Writes one client decision into every row of one sheet tab whose title matches. Adds the 3 columns when missing. */
+function writeDecisionToSheet_(cache, loc, title, decision, note, at) {
+  var ss = cache[loc.sid] || (cache[loc.sid] = SpreadsheetApp.openById(loc.sid));
+  var sh = ss.getSheetByName(loc.tab);
+  if (!sh) throw new Error('tab "' + loc.tab + '" not found');
+  var hr = (loc.headerRow || 0) + 1;
+  var lastCol = sh.getLastColumn();
+  var header = sh.getRange(hr, 1, 1, lastCol).getValues()[0];
+  var idx = mapIdeaHeader_(header);
+  if (idx.title === undefined) throw new Error('title column not found in "' + loc.tab + '"');
+  var lang = headerLang_(header);
+  ['decision', 'decisionNote', 'decidedAt'].forEach(function (k) {
+    if (idx[k] === undefined) { sh.getRange(hr, lastCol + 1).setValue(DECISION_HEADERS_[lang][k]); idx[k] = lastCol; lastCol++; }
+  });
+  var lastRow = sh.getLastRow();
+  if (lastRow <= hr) return 0;
+  var titles = sh.getRange(hr + 1, idx.title + 1, lastRow - hr, 1).getDisplayValues();
+  var target = normTitle_(title);
+  var n = 0;
+  for (var i = 0; i < titles.length; i++) {
+    if (normTitle_(titles[i][0]) !== target) continue;
+    var r = hr + 1 + i;
+    sh.getRange(r, idx.decision + 1).setValue(DECISION_WORDS_[lang][decision]);
+    sh.getRange(r, idx.decisionNote + 1).setValue(decision === 'NONE' ? '' : note);
+    sh.getRange(r, idx.decidedAt + 1).setNumberFormat('@').setValue(decision === 'NONE' ? '' : at);
+    n++;
+  }
+  return n;
+}
+
+/** changes = [{ id, decision: APPROVED|ADJUSTED|ON_HOLD|REJECTED|NONE, note? }]. NONE clears a decision. */
+function applyDecisions_(changes) {
+  var locsById = readData_('ideas_locs.json', {});
+  var doc = readData_('ideas.json', { ok: true, ideas: [] });
+  var byId = {};
+  doc.ideas.forEach(function (i) { byId[i.id] = i; });
+  var cache = {};
+  var at = isoJakarta_(new Date());
+  var res = { ok: true, updated: 0, rows: 0, failed: [], at: at };
+  var counts = {};
+  (changes || []).slice(0, 100).forEach(function (ch) {
+    var d = String(ch.decision || '').toUpperCase();
+    var idea = byId[ch.id];
+    var locs = locsById[ch.id] || [];
+    if (!idea) { res.failed.push({ id: ch.id, error: 'IDEA_NOT_FOUND' }); return; }
+    if (DECISION_WORDS_.EN[d] === undefined) { res.failed.push({ id: ch.id, title: idea.title, error: 'BAD_DECISION' }); return; }
+    if (!locs.length) { res.failed.push({ id: ch.id, title: idea.title, error: 'NO_SHEET_LOCATION' }); return; }
+    var note = clean_(ch.note).slice(0, 500);
+    var rows = 0;
+    var errors = [];
+    locs.forEach(function (loc) {
+      try { rows += writeDecisionToSheet_(cache, loc, idea.title, d, note, at); } catch (e) { errors.push(e && e.message ? e.message : String(e)); }
+    });
+    if (!rows) { res.failed.push({ id: ch.id, title: idea.title, error: errors.join('; ') || 'ROW_NOT_FOUND' }); return; }
+    res.updated++;
+    res.rows += rows;
+    counts[d] = (counts[d] || 0) + 1;
+    idea.decision = d === 'NONE' ? null : { status: d, note: note || null, at: at };
+  });
+  SpreadsheetApp.flush();
+  doc.generatedAt = isoJakarta_(new Date());
+  writeData_('ideas.json', doc);
+  var partsId = [], partsEn = [];
+  ['APPROVED', 'ADJUSTED', 'ON_HOLD', 'REJECTED', 'NONE'].forEach(function (k) {
+    if (!counts[k]) return;
+    partsId.push((k === 'NONE' ? 'Dibatalkan' : DECISION_WORDS_.ID[k]) + ' ' + counts[k]);
+    partsEn.push((k === 'NONE' ? 'Cleared' : DECISION_WORDS_.EN[k]) + ' ' + counts[k]);
+  });
+  var log = readData_('log.json', { entries: [] });
+  log.entries.unshift({
+    at: at, trigger: 'CLIENT', status: res.failed.length ? (res.updated ? 'PARTIAL' : 'FAILED') : 'SUCCESS',
+    summary: {
+      id: 'Keputusan klien dari website: ' + res.updated + ' ide' + (partsId.length ? ' (' + partsId.join(', ') + ')' : '') + (res.failed.length ? ', ' + res.failed.length + ' gagal.' : '.'),
+      en: 'Client decisions from the website: ' + res.updated + ' ideas' + (partsEn.length ? ' (' + partsEn.join(', ') + ')' : '') + (res.failed.length ? ', ' + res.failed.length + ' failed.' : '.')
+    },
+    errors: res.failed.map(function (f) { return (f.title || f.id) + ': ' + f.error; }).slice(0, 8), aiCalls: 0
+  });
+  log.entries = log.entries.slice(0, CONFIG.LOG_KEEP);
+  writeData_('log.json', log);
+  return res;
+}
+
 /** POST endpoint (JSON body) used for writes. */
 function doPost(e) {
   try {
@@ -1701,6 +1823,11 @@ function doPost(e) {
       var lock = LockService.getScriptLock();
       if (!lock.tryLock(20000)) return json_({ ok: false, error: 'BUSY' });
       try { return json_(applyIdeaChanges_(body.changes)); } finally { lock.releaseLock(); }
+    }
+    if (body.action === 'setDecisions') {
+      var dlock = LockService.getScriptLock();
+      if (!dlock.tryLock(20000)) return json_({ ok: false, error: 'BUSY' });
+      try { return json_(applyDecisions_(body.changes)); } finally { dlock.releaseLock(); }
     }
     return json_({ ok: false, error: 'UNKNOWN_ACTION' });
   } catch (err) {

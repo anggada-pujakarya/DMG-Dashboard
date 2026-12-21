@@ -90,6 +90,24 @@ Useful editor functions: `resumeNow`, `showAccessCode`, `rotateAccessCode` (phon
 2. Open **DMG Dashboard** → enter the access code (and the engine URL if it wasn't baked in).
 3. Updates: **Settings → App updates → Check for updates**. The app downloads the new APK and opens the installer. Data and settings are kept.
 
+## 4. Client website (GitHub Pages) / Website klien
+
+The `web/` folder is a website version of the app for the clients (same look, same engine). It shows the current month's
+performance, the creator details, a comparison of any 2 months, and lets the client pick a decision for every content idea:
+**Disetujui / Approved, Disesuaikan / Adjusted, Ditunda / On hold, Ditolak / Rejected**, with an optional note.
+Decisions are written to the idea sheets in new columns **Keputusan Klien, Catatan Klien, Waktu Keputusan**
+(or *Client Decision, Client Note, Decided At* in English sheets). The team's own `Status` column is never touched.
+
+1. Update the engine: paste the new [`backend/Code.gs`](backend/Code.gs) into Apps Script →
+   **Deploy → Manage deployments → Edit (pencil) → Version: New version → Deploy**. The web app URL stays the same.
+2. Repo → **Settings → Pages → Build and deployment → Source: GitHub Actions** (once).
+3. Make sure the repository variable `ENGINE_URL` is set (section 1, step 7). It is written into the site's `config.js`.
+4. **Actions → Deploy website → Run workflow** (it also runs on every push to `main` that changes `web/`).
+   The site is at `https://<owner>.github.io/DMG-Dashboard/`.
+5. Give the client the link plus the access code. They enter the code once per browser.
+   A link can also carry it: `https://<owner>.github.io/DMG-Dashboard/#code=DMG-XXXXXX` (the code is removed from the address bar after opening).
+   Anyone with the code can see the data and send decisions, so share it only with the client. `rotateAccessCode` changes it for everyone (app included).
+
 ---
 
 ## Development
