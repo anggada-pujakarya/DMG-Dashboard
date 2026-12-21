@@ -1,0 +1,11 @@
+{
+  "name": "DMG Dashboard",
+  "short_name": "DMG",
+  "description": "Paman Dedy × Anya MalaikaGallery · PUJAKARYA",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F8FAFC",
+  "theme_color": "#F8FAFC",
+  "icons": [{ "src": "icons/mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

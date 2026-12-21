@@ -312,4 +312,50 @@ test('next auto run is Friday 17:00 WIB', () => {
   assert.strictEqual(ctx.jakartaDateKey_(new Date('2026-12-06T17:30:00Z')), '2026-12-07'); // past midnight WIB
 });
 
+// ---------- client decisions (website) ----------
+test('client decision words', () => {
+  const c = ctx.classifyDecision_;
+  assert.strictEqual(c('Disetujui'), 'APPROVED');
+  assert.strictEqual(c('Approved'), 'APPROVED');
+  assert.strictEqual(c('Disesuaikan'), 'ADJUSTED');
+  assert.strictEqual(c('Adjusted'), 'ADJUSTED');
+  assert.strictEqual(c('Ditunda'), 'ON_HOLD');
+  assert.strictEqual(c('On hold'), 'ON_HOLD');
+  assert.strictEqual(c('Ditolak'), 'REJECTED');
+  assert.strictEqual(c('Rejected'), 'REJECTED');
+  assert.strictEqual(c(''), null);
+  assert.strictEqual(c('-'), null);
+});
+
+test('decision headers do not steal title/status/notes columns', () => {
+  const idx = ctx.mapIdeaHeader_(['No', 'Judul', 'Status', 'Catatan', 'Keputusan Klien', 'Catatan Klien', 'Waktu Keputusan']);
+  assert.strictEqual(idx.title, 1);
+  assert.strictEqual(idx.status, 2);
+  assert.strictEqual(idx.notes, 3);
+  assert.strictEqual(idx.decision, 4);
+  assert.strictEqual(idx.decisionNote, 5);
+  assert.strictEqual(idx.decidedAt, 6);
+  const en = ctx.mapIdeaHeader_(['Title', 'Status', 'Notes', 'Client Decision', 'Client Note', 'Decided At']);
+  assert.strictEqual(en.notes, 2);
+  assert.strictEqual(en.decision, 3);
+  assert.strictEqual(en.decisionNote, 4);
+  assert.strictEqual(en.decidedAt, 5);
+});
+
+test('decision survives parse + dedupe and reaches the API shape', () => {
+  const src = { name: 'f', url: 'u', sid: 's', tab: 't' };
+  const a = ctx.parseIdeaValues_([['Judul', 'Status', 'Keputusan Klien', 'Catatan Klien', 'Waktu Keputusan'],
+    ['Resep rendang 5 menit', '', 'Ditunda', 'Tunggu Lebaran', '2026-12-20T10:00:00+07:00']], 'DEDY', '202612', src);
+  const b = ctx.parseIdeaValues_([['Title', 'Status', 'Client Decision', 'Client Note', 'Decided At'],
+    ['Resep rendang 5 menit', '', 'Approved', '', '2026-12-21T09:00:00+07:00']], 'DEDY', '202611', src);
+  assert.strictEqual(a[0].decision, 'ON_HOLD');
+  const merged = ctx.dedupeIdeas_(a.concat(b));
+  assert.strictEqual(merged.length, 1);
+  assert.strictEqual(merged[0].decision, 'APPROVED');
+  const out = ctx.resolveSheetIdea_(merged[0], {});
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(out.decision)), { status: 'APPROVED', note: null, at: '2026-12-21T09:00:00+07:00' });
+  const none = ctx.parseIdeaValues_([['Judul'], ['Ide tanpa keputusan']], 'ANYA', '202612', src);
+  assert.strictEqual(ctx.resolveSheetIdea_(ctx.dedupeIdeas_(none)[0], {}).decision, null);
+});
+
 console.log(`\n${passed} tests passed`);

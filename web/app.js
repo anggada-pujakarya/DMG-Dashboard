@@ -1,0 +1,905 @@
+/* DMG Dashboard — client website. Same engine (Apps Script web app) and same screens as the Android app.
+ * Reads: index, month, ideas, log, status, refresh (GET, all with the access code).
+ * Writes: setDecisions (POST) — the client's Approved / Adjusted / On hold / Rejected per idea. */
+(() => {
+"use strict";
+
+/* ---------------- state ---------------- */
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem("dmg:" + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("dmg:" + k, JSON.stringify(v)); } catch (e) { /* storage full or blocked */ } },
+  del(k) { try { localStorage.removeItem("dmg:" + k); } catch (e) {} },
+};
+const CFG = window.DMG_CONFIG || {};
+const S = {
+  lang: LS.get("lang", "id"),
+  url: LS.get("url", "") || CFG.engineUrl || "",
+  code: LS.get("code", ""),
+  index: LS.get("index", null),
+  months: {},                      // ym -> MonthData (memory; localStorage keeps the last few)
+  ideas: LS.get("ideas", null),
+  log: LS.get("log", null),
+  selectedYm: null,
+  cmpA: null, cmpB: null, cmpCreator: "DEDY",
+  edits: LS.get("edits", {}),      // ideaId -> { decision, note }
+  idF: { creator: "ALL", status: "ALL", month: "ALL", limit: 40 },
+  postF: {}, rankP: {},
+  loading: { index: false, month: false, ideas: false, log: false, cmp: false },
+  refreshing: false, polling: false, saving: false, connecting: false,
+  error: null, setupError: null,
+};
+
+/* ---------------- i18n & formatting (ui/Lang.kt) ---------------- */
+const tr = (id, en) => (S.lang === "en" ? en : id);
+const LOC = () => (S.lang === "en" ? "en-US" : "id-ID");
+const MON = { id: ["Jan","Feb","Mar","Apr","Mei","Jun","Jul","Agu","Sep","Okt","Nov","Des"], en: ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"] };
+const MONL = { id: ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"], en: ["January","February","March","April","May","June","July","August","September","October","November","December"] };
+const DAYS = { id: ["Min","Sen","Sel","Rab","Kam","Jum","Sab"], en: ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"] };
+const isNum = v => typeof v === "number" && isFinite(v);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const nf = (min, max) => new Intl.NumberFormat(LOC(), { minimumFractionDigits: min, maximumFractionDigits: max });
+
+const Fmt = {
+  num(v) { return isNum(v) ? nf(0, 0).format(Math.round(v)) : "-"; },
+  compact(v) {
+    if (!isNum(v)) return "-";
+    const a = Math.abs(v), en = S.lang === "en";
+    let div, suf;
+    if (a >= 1e9) { div = 1e9; suf = en ? "B" : " M"; }
+    else if (a >= 1e6) { div = 1e6; suf = en ? "M" : " jt"; }
+    else if (a >= 1e4) { div = 1e3; suf = en ? "K" : " rb"; }
+    else return Fmt.num(v);
+    return nf(0, 1).format(v / div) + suf;
+  },
+  pct(v) { return isNum(v) ? nf(2, 2).format(v) + "%" : "-"; },
+  signedPts(v) { return (v >= 0 ? "+" : "−") + nf(2, 2).format(Math.abs(v)); },
+  signedNum(v) { return (v >= 0 ? "+" : "−") + Fmt.compact(Math.abs(v)); },
+  date(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
+    return m ? `${+m[3]} ${MON[S.lang][+m[2] - 1]} ${m[1]}` : (iso || "-");
+  },
+  /** "Jum, 11 Des 2026 • 17:00 WIB" — engine times are already in WIB (+07:00). */
+  dateTime(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso || "");
+    if (!m) return iso || "-";
+    const dow = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay();
+    return `${DAYS[S.lang][dow]}, ${+m[3]} ${MON[S.lang][+m[2] - 1]} ${m[1]} • ${m[4]}:${m[5]} WIB`;
+  },
+  ym(ym, short) {
+    if (!ym || ym.length !== 6) return "-";
+    const i = +ym.slice(4) - 1;
+    if (!(i >= 0 && i < 12)) return ym;
+    return (short ? MON : MONL)[S.lang][i] + " " + ym.slice(0, 4);
+  },
+  platform: p => ({ YT: "YouTube", IG: "Instagram", TT: "TikTok", PARTNER: "Partner" }[p] || p || "-"),
+  type(t) {
+    return ({ SHORT_VIDEO: tr("Video Pendek", "Short Video"), LONG_VIDEO: tr("Video Panjang", "Long Video"), CAROUSEL: "Carousel",
+      STORY: "Story", LIVE: tr("Siaran Live", "Live Session"), PHOTO: tr("Foto", "Photo") }[t]) || tr("Lainnya", "Other");
+  },
+  creator: k => ({ DEDY: "Dedy Irvan", ANYA: "Anya (MalaikaGallery)" }[k] || k || "-"),
+  creatorShort: k => ({ DEDY: "Dedy", ANYA: "Anya" }[k] || k || "-"),
+  ideaStatus(s) {
+    return ({ PUBLISHED: tr("Sudah Dipublikasi", "Published"), ADAPTED: tr("Disesuaikan", "Adapted"), REJECTED: tr("Ditolak", "Rejected") }[s]) || tr("Belum Dieksekusi", "Pending");
+  },
+  decision(s) {
+    return ({ APPROVED: tr("Disetujui", "Approved"), ADJUSTED: tr("Disesuaikan", "Adjusted"), ON_HOLD: tr("Ditunda", "On hold"), REJECTED: tr("Ditolak", "Rejected") }[s]) || tr("Menunggu keputusan", "Awaiting decision");
+  },
+  trigger(t) {
+    return ({ AUTO: tr("Otomatis (Jum 17:00 WIB)", "Auto (Fri 17:00 WIB)"), MANUAL: "Manual", SETUP: tr("Setup awal", "Initial setup"),
+      IDEAS: tr("Edit status ide", "Idea status edit"), CLIENT: tr("Keputusan klien", "Client decisions") }[t]) || t || "-";
+  },
+  runStatus(s) { return ({ SUCCESS: tr("Berhasil", "Success"), PARTIAL: tr("Sebagian", "Partial"), FAILED: tr("Gagal", "Failed") }[s]) || s || "-"; },
+};
+const TYPE_ORDER = ["LONG_VIDEO", "SHORT_VIDEO", "CAROUSEL", "PHOTO", "LIVE", "STORY", "OTHER"];
+const OWN = ["YT", "IG", "TT"];
+const CREATORS = ["DEDY", "ANYA"];
+const DECISIONS = ["APPROVED", "ADJUSTED", "ON_HOLD", "REJECTED"];
+const DEC_COLORS = { APPROVED: "#166534", ADJUSTED: "#D97706", ON_HOLD: "#0369A1", REJECTED: "#9F1239", PENDING: "#CBD5E1" };
+const cls = k => (k === "ANYA" ? "anya" : "dedy");
+const handles = k => (k === "ANYA" ? "@malaika_gallery · @malaikagallery · @malaika_gallery" : "@dedy_irvan · @dedyirvan · @dedy.irvan");
+
+/** Same rules as TextNumbers in the app: readable numbers inside AI/sheet text. */
+const TextNumbers = (() => {
+  const plainInt = /(?<![\p{L}\d.,/@#_-])(\d{4,})(?:([.,])(\d+))?(?![\p{L}\d/_-])/gu;
+  const pctDecimal = /(?<![\d.,])(\d+)[.,](\d{1,2})(\s?%)/g;
+  const groupedComma = /(?<![\d.,])\d{1,3}(?:,\d{3})+(?![\d,]|\.\d)/g;
+  const groupedDot = /(?<![\d.,])\d{1,3}(?:\.\d{3})+(?![\d.]|,\d)/g;
+  function token(t) {
+    const en = S.lang === "en", dec = en ? "." : ",";
+    let out = en ? t.replace(groupedDot, m => m.replace(/\./g, ",")) : t.replace(groupedComma, m => m.replace(/,/g, "."));
+    out = out.replace(pctDecimal, (m, a, b, c) => a + dec + b + c);
+    out = out.replace(plainInt, (m, digits, sep, frac) => {
+      const n = Number(digits);
+      if (!isFinite(n)) return m;
+      if (digits.length === 4 && n >= 1900 && n <= 2100) return m;
+      const g = new Intl.NumberFormat(en ? "en-US" : "id-ID", { maximumFractionDigits: 0 }).format(n);
+      if (frac && frac.length <= 2) return g + dec + frac;
+      return frac ? m : g;
+    });
+    return out;
+  }
+  return text => String(text).split(/(\s+)/).map(t => (/http|www\./i.test(t) ? t : token(t))).join("");
+})();
+const bi = b => { if (!b) return null; const v = S.lang === "en" ? (b.en || b.id) : (b.id || b.en); return v ? TextNumbers(v) : null; };
+
+/* ---------------- icons (Material) ---------------- */
+const P = {
+  home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z",
+  date: "M9 11H7v2h2v-2zm4 0h-2v2h2v-2zm4 0h-2v2h2v-2zm2-7h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V9h14v11z",
+  star: "M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z",
+  settings: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z",
+  refresh: "M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z",
+  back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
+  info: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z",
+  warn: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
+  drop: "M7 10l5 5 5-5z",
+};
+const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]}"/></svg>`;
+
+/* ---------------- engine API ---------------- */
+class EngineError extends Error { constructor(code, msg) { super(msg || code); this.code = code; } }
+
+async function api(params, opts = {}) {
+  const url = opts.url || S.url, code = opts.code || S.code;
+  let u;
+  try { u = new URL(url); } catch (e) { throw new EngineError("BAD_URL"); }
+  u.searchParams.set("code", code);
+  for (const k in params) u.searchParams.set(k, params[k]);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 90000);
+  let res;
+  try { res = await fetch(u.toString(), { redirect: "follow", signal: ctl.signal, cache: "no-store" }); }
+  catch (e) { throw new EngineError("NETWORK", e && e.message); }
+  finally { clearTimeout(timer); }
+  if (!res.ok) throw new EngineError("HTTP_" + res.status);
+  const text = await res.text();
+  if (!text.trimStart().startsWith("{")) throw new EngineError("NOT_JSON");
+  const j = JSON.parse(text);
+  if (j.ok === false) throw new EngineError(j.error || "ERROR");
+  return j;
+}
+
+/** POST as text/plain so the browser sends it without a CORS preflight (Apps Script can't answer one). */
+async function apiPost(body) {
+  let res;
+  try {
+    res = await fetch(S.url, { method: "POST", redirect: "follow", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ ...body, code: S.code }) });
+  } catch (e) { throw new EngineError("NETWORK", e && e.message); }
+  if (!res.ok) throw new EngineError("HTTP_" + res.status);
+  const text = await res.text();
+  if (!text.trimStart().startsWith("{")) throw new EngineError("NOT_JSON");
+  const j = JSON.parse(text);
+  if (j.ok === false) throw new EngineError(j.error || "ERROR");
+  return j;
+}
+
+function errorText(e) {
+  const c = e && e.code;
+  if (c === "UNAUTHORIZED") return tr("Kode akses salah atau sudah diganti.", "Wrong or changed access code.");
+  if (c === "BAD_URL") return tr("URL engine tidak valid.", "Invalid engine URL.");
+  if (c === "NOT_JSON") return tr("Engine tidak mengembalikan data. Cek URL deployment Apps Script.", "The engine returned no data. Check the Apps Script deployment URL.");
+  if (c === "UNKNOWN_ACTION") return tr("Engine belum diperbarui ke versi 1.3 (keputusan klien). Minta tim PUJAKARYA memperbarui Code.gs.", "The engine isn't on version 1.3 yet (client decisions). Ask the PUJAKARYA team to update Code.gs.");
+  if (c === "BUSY") return tr("Engine sedang sibuk. Coba lagi sebentar.", "The engine is busy. Try again in a moment.");
+  if (c && c.startsWith("HTTP_")) return tr(`Engine error (${c}).`, `Engine error (${c}).`);
+  if (c === "NETWORK") return tr("Tidak ada koneksi internet. Menampilkan data tersimpan.", "No internet connection. Showing saved data.");
+  return tr("Gagal memuat: ", "Failed to load: ") + ((e && e.message) || c || "?");
+}
+
+/* ---------------- data loading ---------------- */
+function pickMonth(idx, cur) {
+  const ms = (idx && idx.months) || [];
+  if (cur && ms.some(m => m.ym === cur)) return cur;
+  if (idx && idx.currentYm && ms.some(m => m.ym === idx.currentYm)) return idx.currentYm;
+  return (idx && idx.latestYm) || (ms[0] && ms[0].ym) || null;
+}
+function cachedMonth(ym) {
+  if (S.months[ym]) return S.months[ym];
+  const m = LS.get("m:" + ym, null);
+  if (m) S.months[ym] = m;
+  return m;
+}
+function keepMonth(m) {
+  S.months[m.ym] = m;
+  LS.set("m:" + m.ym, m);
+  const keep = LS.get("mkeys", []).filter(k => k !== m.ym);
+  keep.unshift(m.ym);
+  keep.slice(6).forEach(k => LS.del("m:" + k));
+  LS.set("mkeys", keep.slice(0, 6));
+}
+
+async function loadIndex() {
+  S.loading.index = true; render();
+  try {
+    const idx = await api({ action: "index" });
+    S.index = idx; LS.set("index", idx); S.error = null;
+    S.selectedYm = pickMonth(idx, S.selectedYm);
+  } catch (e) {
+    S.error = errorText(e);
+    if (e.code === "UNAUTHORIZED") { signOut(errorText(e)); return; }
+  } finally { S.loading.index = false; }
+  render();
+  if (S.selectedYm) loadMonth(S.selectedYm);
+}
+
+async function loadMonth(ym, force) {
+  if (!ym) return;
+  const has = cachedMonth(ym);
+  const ref = ((S.index && S.index.months) || []).find(m => m.ym === ym);
+  // a month only needs fetching when it's missing or the index says it changed
+  if (has && !force && ref && has.generatedAt && ref.updatedAt && has.generatedAt >= ref.updatedAt) { render(); return has; }
+  S.loading.month = true; render();
+  try {
+    const m = await api({ action: "month", ym });
+    keepMonth(m); S.error = null;
+    return m;
+  } catch (e) {
+    if (!has) S.error = errorText(e);
+  } finally { S.loading.month = false; render(); }
+  return S.months[ym];
+}
+
+async function loadIdeas() {
+  S.loading.ideas = true; render();
+  try { const r = await api({ action: "ideas" }); S.ideas = r; LS.set("ideas", r); }
+  catch (e) { toast(errorText(e)); }
+  finally { S.loading.ideas = false; render(); }
+}
+
+async function loadLog() {
+  S.loading.log = true; render();
+  try { const r = await api({ action: "log" }); S.log = r; LS.set("log", r); }
+  catch (e) { toast(errorText(e)); }
+  finally { S.loading.log = false; render(); }
+}
+
+async function manualRefresh() {
+  if (S.refreshing || S.polling) return;
+  S.refreshing = true; render();
+  try {
+    const r = await api({ action: "refresh" });
+    if (S.index) { S.index.quota = r.quota || S.index.quota; S.index.job = r.job || S.index.job; }
+    if (r.accepted) { toast(tr("Pembaruan dimulai di server. Ini bisa memakan beberapa menit.", "Update started on the server. This can take a few minutes.")); poll(); }
+    else if (r.reason === "QUOTA") toast(tr("Kuota manual hari ini habis. Reset pukul 00:00 WIB.", "Today's manual quota is used up. Resets at 00:00 WIB."));
+    else if (r.reason === "RUNNING") { toast(tr("Pembaruan sedang berjalan.", "An update is already running.")); poll(); }
+    else toast(tr("Engine sedang sibuk. Coba lagi sebentar.", "The engine is busy. Try again in a moment."));
+  } catch (e) { toast(errorText(e)); }
+  finally { S.refreshing = false; render(); }
+}
+
+async function poll() {
+  if (S.polling) return;
+  S.polling = true; render();
+  const started = Date.now();
+  try {
+    while (Date.now() - started < 25 * 60 * 1000) {
+      await new Promise(r => setTimeout(r, 10000));
+      let st;
+      try { st = await api({ action: "status" }); } catch (e) { continue; }
+      if (S.index) { S.index.job = st.job; S.index.quota = st.quota || S.index.quota; S.index.lastRun = st.lastRun || S.index.lastRun; }
+      render();
+      if (!st.job || !st.job.running) break;
+    }
+  } finally { S.polling = false; }
+  toast(tr("Data sudah diperbarui.", "Data updated."));
+  await loadIndex();
+  if (S.selectedYm) loadMonth(S.selectedYm, true);
+  loadIdeas(); loadLog();
+}
+
+/* ---------------- decisions ---------------- */
+function setEdit(id, patch) {
+  const idea = ideaById(id);
+  if (!idea) return;
+  const cur = S.edits[id] || { decision: (idea.decision && idea.decision.status) || null, note: (idea.decision && idea.decision.note) || "" };
+  const next = { ...cur, ...patch };
+  const savedD = (idea.decision && idea.decision.status) || null, savedN = (idea.decision && idea.decision.note) || "";
+  if (next.decision === savedD && (next.note || "") === savedN) delete S.edits[id];
+  else S.edits[id] = next;
+  LS.set("edits", S.edits);
+}
+async function saveDecisions() {
+  const ids = Object.keys(S.edits);
+  if (!ids.length || S.saving) return;
+  S.saving = true; renderSaveBar();
+  try {
+    const changes = ids.map(id => ({ id, decision: S.edits[id].decision || "NONE", note: (S.edits[id].note || "").trim() }));
+    const r = await apiPost({ action: "setDecisions", changes });
+    const failed = new Set((r.failed || []).map(f => f.id));
+    // apply locally right away; the reload below confirms it from the engine
+    (S.ideas && S.ideas.ideas || []).forEach(i => {
+      if (!S.edits[i.id] || failed.has(i.id)) return;
+      const e = S.edits[i.id];
+      i.decision = e.decision ? { status: e.decision, note: (e.note || "").trim() || null, at: r.at || null } : null;
+    });
+    ids.forEach(id => { if (!failed.has(id)) delete S.edits[id]; });
+    LS.set("edits", S.edits);
+    let msg = tr(`Keputusan terkirim: ${r.updated} ide. Tim PUJAKARYA bisa melihatnya di sheet.`, `Decisions sent: ${r.updated} ideas. The PUJAKARYA team can see them in the sheets.`);
+    if ((r.failed || []).length) msg += tr(` ${r.failed.length} gagal: `, ` ${r.failed.length} failed: `) + r.failed.map(f => (f.title || f.id) + " (" + f.error + ")").join("; ");
+    toast(msg, 7000);
+    loadIdeas(); loadLog();
+  } catch (e) { toast(errorText(e), 7000); }
+  finally { S.saving = false; render(); }
+}
+
+/* ---------------- routing ---------------- */
+function route() {
+  const h = location.hash.replace(/^#\/?/, "");
+  const [tab, arg] = h.split("/");
+  if (tab === "creator" && CREATORS.includes(arg)) return { tab: "home", creator: arg };
+  if (["home", "compare", "ideas", "settings"].includes(tab)) return { tab };
+  return { tab: "home" };
+}
+const go = h => { if (location.hash !== h) location.hash = h; else render(); };
+
+/* ---------------- shared UI pieces ---------------- */
+function header({ title, subtitle, below, back, tint }) {
+  const style = tint ? ` style="--hdr-bg:var(--cont)"` : "";
+  return `<header class="hdr ${tint ? "tinted " + tint : ""}"${style}>
+    <div class="hdr-row ${back ? "back" : ""}">
+      ${back ? `<button class="iconbtn ${tint ? "on" : ""}" data-act="back" aria-label="${tr("Kembali", "Back")}">${icon("back")}</button>` : ""}
+      <div class="hdr-title"><h1 class="headline ${tint ? "on" : ""}" style="margin:0">${esc(title)}</h1>${subtitle ? `<div class="body-s c2">${esc(subtitle)}</div>` : ""}</div>
+      ${langToggle()}
+    </div>
+    ${below ? `<div class="hdr-below">${below}</div>` : ""}
+  </header>`;
+}
+const langToggle = () => `<div class="lang" role="group" aria-label="${tr("Bahasa", "Language")}">
+  <button data-act="lang" data-v="id" aria-pressed="${S.lang === "id"}">ID</button><button data-act="lang" data-v="en" aria-pressed="${S.lang === "en"}">EN</button></div>`;
+const card = (inner, extra = "", tag = "section") => `<${tag} class="card ${extra}">${inner}</${tag}>`;
+const sectTitle = (t, sub, color) => `<div class="sect-title"><div><h2 class="title-m ${color || ""}" style="margin:0">${esc(t)}</h2>${sub ? `<div class="body-s c2">${esc(sub)}</div>` : ""}</div></div>`;
+const note = (text, warn) => `<div class="note ${warn ? "warn" : ""}">${icon(warn ? "warn" : "info")}<span>${esc(text)}</span></div>`;
+const pill = (text, c) => `<span class="pill ${c}">${esc(text)}</span>`;
+const kpi = (label, value, hint, color) => `<div class="kpi"><span class="label-m c2 ellipsis">${esc(label)}</span><span class="v ${color || ""}">${esc(value)}</span>${hint ? `<span class="body-s cm">${esc(hint)}</span>` : ""}</div>`;
+const progress = () => `<div class="progress" role="progressbar" aria-label="${tr("Memuat", "Loading")}"></div>`;
+const empty = (t, b) => `<div class="empty"><div class="title-m">${esc(t)}</div><div class="body-m c2">${esc(b)}</div></div>`;
+function dropdown(act, value, options, label) {
+  return `<label class="ddp"><span class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">${esc(label || "")}</span>
+    <select data-act="${act}">${options.map(([v, l]) => `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>${icon("drop")}</label>`;
+}
+const chips = (act, options, selected, big) => `<div class="chips" role="group">${options.map(([v, l]) =>
+  `<button class="chip ${big ? "big" : ""}" data-act="${act}" data-v="${esc(v)}" aria-pressed="${v === selected}">${esc(l)}</button>`).join("")}</div>`;
+function stack(segs, h16) {
+  const total = segs.reduce((a, s) => a + (s.v > 0 ? s.v : 0), 0);
+  return `<div class="stack ${h16 ? "h16" : ""}">${total > 0 ? segs.filter(s => s.v > 0).map(s => `<span style="flex-grow:${s.v};flex-basis:0;background:${s.c}" title="${esc(s.t || "")}"></span>`).join("") : ""}</div>`;
+}
+const legend = items => `<div class="legend">${items.map(([l, c]) => `<span><i style="background:${c}"></i>${esc(l)}</span>`).join("")}</div>`;
+function hbars(rows) {
+  const max = Math.max(1, ...rows.map(r => (isNum(r[1]) ? r[1] : 0)));
+  return `<div class="hbars">${rows.map(([l, v, c]) => `<div class="hbar"><span class="body-s c2 ellipsis">${esc(l)}</span>
+    <div class="t"><span class="${isNum(v) && v > 0 ? "" : "zero"}" style="width:${isNum(v) ? Math.max(0, v) / max * 100 : 0}%;background:${c}"></span></div>
+    <span class="v">${esc(Fmt.compact(v))}</span></div>`).join("")}</div>`;
+}
+function table(cols, headers, rows, opts = {}) {
+  const headColors = opts.headColors || [];
+  return `<div class="tbl" style="--cols:${cols}">
+    <div class="tr head"><span></span>${headers.map((h, i) => `<span class="r" style="${headColors[i] ? `color:${headColors[i]};font-weight:600` : ""}">${esc(h)}</span>`).join("")}</div>
+    ${rows.map((r, i) => `<div class="tr ${i % 2 ? "alt" : ""}"><span>${esc(r[0])}</span>${r.slice(1).map((v, j) => `<span class="r" style="${j === r.length - 2 && opts.boldLast ? "font-weight:600" : ""}">${esc(v)}</span>`).join("")}</div>`).join("")}
+  </div>`;
+}
+
+/* ---------------- screens: home ---------------- */
+function updateControls() {
+  const idx = S.index, q = idx && idx.quota, running = S.polling || (idx && idx.job && idx.job.running);
+  const remaining = q ? q.remaining : 0;
+  const busy = S.refreshing || running;
+  return `<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
+    <button class="btn dark sm" data-act="refresh" ${remaining > 0 && !busy && idx ? "" : "disabled"}>${busy ? `<span class="spin"></span>` : icon("refresh")}${tr("Perbarui", "Update now")}</button>
+    <span class="label-s" style="color:${remaining > 0 ? "var(--org-fg)" : "var(--rej-fg)"}">${tr("Kuota: ", "Quota: ")}${remaining}/${(q && q.limit) || 2} ${tr("hari ini", "today")}</span></div>`;
+}
+function syncCard() {
+  const idx = S.index, q = idx && idx.quota, running = S.polling || (idx && idx.job && idx.job.running);
+  let body = `<div style="display:flex;flex-direction:column;gap:4px">
+    <div class="body-m">${tr("Terakhir diperbarui: ", "Last updated: ")}${esc(idx && idx.lastRun && idx.lastRun.at ? Fmt.dateTime(idx.lastRun.at) : "-")}${idx && idx.lastRun && idx.lastRun.trigger ? " · " + esc(Fmt.trigger(idx.lastRun.trigger)) : ""}</div>
+    <div class="body-s c2">${tr("Update otomatis berikutnya: ", "Next automatic update: ")}${esc(Fmt.dateTime(idx && idx.nextAutoRun))}</div></div>`;
+  if (running) body += progress() + `<div class="body-s c2">${tr("Sedang memperbarui di server", "Updating on the server")}${idx.job && idx.job.progress ? " · " + tr("langkah ", "step ") + esc(idx.job.progress) : ""}…</div>`;
+  else if (q && q.remaining === 0) body += `<div class="body-s" style="color:var(--rej-fg)">${tr("Kuota manual hari ini habis. Reset pukul 00:00 WIB.", "Today's manual quota is used up. Resets at 00:00 WIB.")}</div>`;
+  return card(body);
+}
+function keySummary(m) {
+  const t = m.totals || {};
+  let h = sectTitle(tr("Ringkasan Utama", "Key Summary"), Fmt.ym(m.ym) + " · " + tr("Dedy & Anya, semua kanal", "Dedy & Anya, all channels"));
+  h += `<p class="body-l" style="margin:0">${esc(bi(m.summary) || tr("Ringkasan AI belum tersedia untuk bulan ini. Angka di bawah tetap dihitung langsung dari Campaign Tracker.", "The AI summary isn't available for this month yet. The numbers below are still calculated directly from the Campaign Tracker."))}</p>`;
+  h += `<div class="kpis">${kpi("Total views", Fmt.compact(t.views))}${kpi("Total engagement", Fmt.compact(t.engagements), tr("likes+komentar+share+saves", "likes+comments+shares+saves"))}${kpi(tr("Konten tayang", "Published content"), Fmt.num(t.contents || 0), tr("di luar Story", "excluding Stories"))}${kpi("Story", Fmt.num(t.stories || 0), tr("jumlah saja", "count only"))}</div>`;
+  const org = t.organic, paid = t.paidBoost;
+  if (org && paid && paid.contents > 0) h += `<div class="body-s c2">${tr("Organik: ", "Organic: ")}${esc(Fmt.compact(org.views))} views · ER ${esc(Fmt.pct(org.avgEr))} &nbsp;|&nbsp; Paid Boost: ${esc(Fmt.compact(paid.views))} views · ER ${esc(Fmt.pct(paid.avgEr))}</div>`;
+  if (t.pending > 0) h += note(tr(`${t.pending} konten belum diisi metriknya oleh tim. Angka akan bertambah setelah tracker diperbarui (setiap Jumat sebelum 17:00 WIB).`, `${t.pending} posts don't have metrics yet. Numbers will grow once the tracker is updated (every Friday before 17:00 WIB).`));
+  return card(h);
+}
+const creatorOf = (m, k) => ((m && m.creators) || []).find(c => c.key === k);
+function erRow(m, color) {
+  const paidN = (m.paidBoost && m.paidBoost.contents) || 0;
+  const cell = (label, value, c, hint) => `<div style="display:flex;flex-direction:column;gap:2px"><span class="label-m c2">${esc(label)}</span><span class="v" style="color:${c}">${esc(value)}</span>${hint ? `<span class="body-s cm ellipsis">${esc(hint)}</span>` : ""}</div>`;
+  return `<div class="er3">${cell(tr("Rata-rata ER", "Average ER"), Fmt.pct(m.avgEr), color || "var(--text)", tr("organik + paid", "organic + paid"))}${cell(tr("ER Organik", "Organic avg ER"), Fmt.pct(m.organic && m.organic.avgEr), "var(--er-org)")}${cell(tr("ER Paid Boost", "Paid Boost avg ER"), paidN > 0 ? Fmt.pct(m.paidBoost.avgEr) : "-", "var(--er-paid)", paidN + tr(" konten paid", " paid posts"))}</div>`;
+}
+function organicPaidTable(m, compact) {
+  const org = m.organic || {}, paid = m.paidBoost || {};
+  const cols = [org, paid, m];
+  const rows = [[tr("Konten", "Posts"), x => String(x.contents || 0)], ["Views", x => Fmt.compact(x.views)], ["Engagement", x => Fmt.compact(x.engagements)]];
+  if (!compact) rows.push(["Likes", x => Fmt.compact(x.likes)], [tr("Komentar", "Comments"), x => Fmt.compact(x.comments)], ["Share & Repost", x => Fmt.compact(x.shares)], ["Saves", x => Fmt.compact(x.saves)]);
+  rows.push([tr("Rata-rata ER", "Average ER"), x => Fmt.pct(x.avgEr)], [tr("ER keseluruhan", "Overall ER"), x => Fmt.pct(x.overallEr)]);
+  let h = table("1.25fr 1fr 1fr 1fr", [tr("Organik", "Organic"), "Paid Boost", "Total"], rows.map(([l, f]) => [l, ...cols.map(f)]), { boldLast: true, headColors: ["var(--org-fg)", "var(--paid-fg)", "var(--text)"] });
+  if (!(paid.contents > 0)) h += `<div class="body-s cm">${tr("Tidak ada konten Paid Boost bulan ini.", "No Paid Boost posts this month.")}</div>`;
+  return h;
+}
+function creatorCard(m, key) {
+  const c = creatorOf(m, key);
+  if (!c) return "";
+  const t = (c.metrics && c.metrics.total) || {};
+  let h = `<div class="row"><div class="grow"><div class="title-l on">${esc(Fmt.creator(key))}</div><div class="body-s strong">${esc(handles(key))}</div></div><span class="label-l strong semi">${tr("Detail ›", "Details ›")}</span></div>`;
+  const s = bi(c.summary);
+  if (s) h += `<p class="body-m on clamp5" style="margin:0">${esc(s)}</p>`;
+  h += `<div class="kpis">${kpi("Views", Fmt.compact(t.views), null, "on")}${kpi("Engagement", Fmt.compact(t.engagements), null, "on")}${kpi(tr("Konten", "Content"), Fmt.num(t.contents || 0), "+ " + (t.stories || 0) + " Story", "on")}</div>`;
+  h += erRow(t, "var(--on)");
+  h += `<div class="label-l on">${tr("Organik vs Paid Boost", "Organic vs Paid Boost")}</div>` + organicPaidTable(t, true);
+  const views = OWN.map(p => [p, ((c.metrics.byPlatform || []).find(x => x.platform === p) || {}).metrics?.views || 0]);
+  if (views.some(v => v[1] > 0)) {
+    h += `<div class="label-m on">${tr("Porsi views per platform", "Views share by platform")}</div>`;
+    h += stack(views.map(([p, v], i) => ({ v, c: `var(--s${i})`, t: Fmt.platform(p) })));
+    h += legend(views.map(([p, v], i) => [`${Fmt.platform(p)} ${Fmt.compact(v)}`, `var(--s${i})`]));
+  }
+  const fol = (c.followers || []).filter(f => isNum(f.end));
+  if (fol.length) h += `<div class="body-s on">${tr("Followers/subscriber: ", "Followers/subscribers: ")}${esc(fol.map(f => `${Fmt.platform(f.platform)} ${Fmt.compact(f.end)}${isNum(f.start) && f.end !== f.start ? ` (${Fmt.signedNum(f.end - f.start)})` : ""}`).join(" · "))}</div>`;
+  return `<a class="card link ${cls(key)}" href="#/creator/${key}" aria-label="${esc(Fmt.creator(key))} · ${tr("Detail", "Details")}">${h}</a>`;
+}
+function sheetCta(m) {
+  if (!m.sheetUrl) return "";
+  return card(sectTitle(tr("Rekap lengkap", "Full recap"), tr("Semua konten tayang ", "Every published post for ") + Fmt.ym(m.ym) + tr(" ada di Campaign Tracker.", " is in the Campaign Tracker.")) +
+    `<div><a class="btn outline" href="${esc(m.sheetUrl)}" target="_blank" rel="noopener">${tr("Buka ", "Open ")}Campaign Tracker ${esc(m.ym)}${tr(" di Google Sheets ↗", " in Google Sheets ↗")}</a></div>`);
+}
+function homeScreen() {
+  const months = (S.index && S.index.months) || [];
+  const curSuffix = tr(" (berjalan)", " (current)");
+  const below = `<div class="row">${months.length ? dropdown("month", S.selectedYm, months.map(m => [m.ym, Fmt.ym(m.ym) + (m.ym === S.index.currentYm ? curSuffix : "")]), tr("Bulan", "Month")) : ""}
+    ${S.loading.month || S.loading.index ? `<span class="spin" style="color:var(--primary)"></span>` : ""}<span class="grow"></span>${updateControls()}</div>`;
+  let body = "";
+  if (S.error) body += note(S.error, true);
+  body += syncCard();
+  const m = S.selectedYm ? cachedMonth(S.selectedYm) : null;
+  if (m) {
+    body += keySummary(m);
+    body += `<div class="two">${creatorCard(m, "DEDY")}${creatorCard(m, "ANYA")}</div>`;
+    body += sheetCta(m);
+  } else if (S.loading.month || S.loading.index) body += card(progress() + `<div class="c2">${tr("Memuat data…", "Loading data…")}</div>`);
+  else if (!months.length) body += card(empty(tr("Belum ada data", "No data yet"), tr("Engine belum menyelesaikan pembaruan pertama. Coba lagi beberapa menit lagi.", "The engine hasn't finished its first update yet. Try again in a few minutes.")));
+  else body += card(empty(tr("Data bulan ini belum tersedia", "This month isn't available yet"), tr("Pilih bulan lain atau perbarui data.", "Pick another month or update the data.")));
+  return header({ title: "DMG Dashboard", subtitle: "Paman Dedy × Anya MalaikaGallery", below }) + `<main class="page">${body}</main>`;
+}
+
+/* ---------------- screens: creator detail ---------------- */
+function creatorScreen(key) {
+  const m = S.selectedYm ? cachedMonth(S.selectedYm) : null;
+  const c = creatorOf(m, key);
+  const hdr = header({ title: Fmt.creator(key), subtitle: Fmt.ym(S.selectedYm) + " · " + handles(key), back: true, tint: cls(key) });
+  if (!m || !c) return hdr + `<main class="page">${card(empty(tr("Data belum tersedia", "No data yet"), tr("Kembali dan pilih bulan lain.", "Go back and choose another month.")))}</main>`;
+  const t = c.metrics.total || {};
+  const plats = (c.metrics.byPlatform || []).filter(p => OWN.includes(p.platform));
+
+  let summary = sectTitle(tr("Ringkasan ", "Summary · ") + Fmt.ym(m.ym), "YouTube, Instagram & TikTok", "on");
+  summary += `<p class="body-l on" style="margin:0">${esc(bi(c.summary) || tr("Ringkasan AI belum tersedia. Angka tetap dihitung langsung dari tracker.", "AI summary not available yet. Numbers are still calculated from the tracker."))}</p>`;
+  summary += `<div class="kpis">${kpi("Views", Fmt.num(t.views), null, "on")}${kpi("Engagement", Fmt.num(t.engagements), null, "on")}${kpi(tr("Konten tayang", "Published"), String(t.contents || 0), "+ " + (t.stories || 0) + " Story", "on")}</div>`;
+  summary += erRow(t, "var(--on)");
+  if (t.pending > 0) summary += note(tr(`${t.pending} konten belum diisi metriknya; ditampilkan sebagai "-" dan belum ikut dihitung.`, `${t.pending} posts have no metrics yet; shown as "-" and not counted yet.`));
+
+  const types = TYPE_ORDER.filter(x => (c.volume.total || {})[x] > 0);
+  const tc = x => `var(--s${Math.min(TYPE_ORDER.indexOf(x), 6)})`;
+  const total = Object.values(c.volume.total || {}).reduce((a, b) => a + b, 0);
+  let vol = sectTitle(tr("Jumlah konten per jenis", "Content count by type"), tr(`Total ${total} konten bulan ini`, `${total} posts this month`));
+  vol += `<div class="flow">${types.map(x => pill(`${Fmt.type(x)} ${c.volume.total[x]}`, "p-cont")).join("")}</div>`;
+  (c.volume.byPlatform || []).forEach(pc => {
+    const n = Object.values(pc.counts || {}).reduce((a, b) => a + b, 0);
+    vol += `<div style="display:flex;flex-direction:column;gap:6px"><div class="row"><span class="label-l grow">${esc(Fmt.platform(pc.platform))}</span><span class="label-m c2 num">${n} ${tr("konten", "posts")}</span></div>
+      ${stack(types.map(x => ({ v: (pc.counts || {})[x] || 0, c: tc(x), t: Fmt.type(x) })))}
+      <div class="body-s c2">${esc(types.filter(x => (pc.counts || {})[x] > 0).map(x => `${pc.counts[x]} ${Fmt.type(x)}`).join(" · ") || tr("Tidak ada konten", "No content"))}</div></div>`;
+  });
+  vol += legend(types.map(x => [Fmt.type(x), tc(x)]));
+  vol += note(tr('Story dihitung jumlahnya saja; views dan engagement Story tidak dicatat ("-").', 'Stories are counted only; their views and engagement aren\'t tracked ("-").'));
+
+  let op = sectTitle(tr("Organik vs Paid Boost", "Organic vs Paid Boost"), tr("Semua kanal · Total = gabungan organik + paid", "All channels · Total = organic + paid combined"));
+  op += organicPaidTable(t);
+  plats.filter(p => p.metrics.paidBoost && p.metrics.paidBoost.contents > 0).forEach(p => { op += `<div class="label-l">${esc(Fmt.platform(p.platform))}</div>` + organicPaidTable(p.metrics, true); });
+  op += `<div class="body-s cm">${tr("Rata-rata ER = rata-rata ER tiap konten. ER keseluruhan = total engagement ÷ total views.", "Average ER = mean of each post's ER. Overall ER = total engagement ÷ total views.")}</div>`;
+
+  let met = sectTitle(tr("Perolehan performa", "Performance totals"), tr("Grand total & dipisah per platform", "Grand total & split by platform"));
+  met += `<div class="kpis">${kpi("Views", Fmt.num(t.views), null, "on")}${kpi(tr("Komentar", "Comments"), Fmt.num(t.comments), null, "on")}${kpi("Share & Repost", Fmt.num(t.shares), null, "on")}${kpi("Saves", Fmt.num(t.saves), null, "on")}${kpi("Likes", Fmt.num(t.likes), null, "on")}</div>`;
+  met += `<hr class="div"><div class="label-l">${tr("Views per platform", "Views by platform")}</div>`;
+  met += hbars(plats.map((p, i) => [Fmt.platform(p.platform), p.metrics.views, `var(--s${Math.min(i, 6)})`]));
+  met += `<hr class="div">`;
+  const all = plats.map(p => p.metrics).concat([t]);
+  const mrows = [[tr("Konten", "Posts"), x => String(x.contents || 0)], ["Story", x => String(x.stories || 0)], ["Views", x => Fmt.compact(x.views)], ["Likes", x => Fmt.compact(x.likes)],
+    [tr("Komentar", "Comments"), x => Fmt.compact(x.comments)], ["Share & Repost", x => Fmt.compact(x.shares)], ["Saves", x => Fmt.compact(x.saves)], ["Engagement", x => Fmt.compact(x.engagements)], [tr("Rata-rata ER", "Avg ER"), x => Fmt.pct(x.avgEr)]];
+  met += table(`1.3fr ${all.map(() => "1fr").join(" ")}`, plats.map(p => Fmt.platform(p.platform)).concat(["Total"]), mrows.map(([l, f]) => [l, ...all.map(f)]), { boldLast: true });
+  met += `<div class="body-s cm">${tr('"-" = data tidak tersedia di platform itu (mis. YouTube tidak punya data share & saves) atau belum diisi.', '"-" = not available on that platform (e.g. YouTube has no share & save data) or not filled in yet.')}</div>`;
+
+  const left = [card(summary, cls(key)), card(vol), card(op), card(met)].join("");
+  const right = [rankingsCard(m, c), contentList(m, key), sheetCta(m)].join("");
+  return hdr + `<main class="page ${cls(key)}"><div class="two"><div class="col">${left}</div><div class="col">${right}</div></div></main>`;
+}
+
+function rankingsCard(m, c) {
+  const first = (c.rankings || []).find(r => r.poolSize > 0);
+  const p = S.rankP[c.key] || (first && first.platform) || "YT";
+  const r = (c.rankings || []).find(x => x.platform === p);
+  let h = sectTitle(tr("Konten works & kurang works", "Top & underperforming content"), tr("Per platform · views, engagement & ER dibanding rata-rata platform bulan ini", "Per platform · views, engagement & ER vs. the platform's monthly average"));
+  h += note(tr("Hanya konten Organik. Konten bertanda Paid Boost tidak pernah ditampilkan di sini. Konten masuk jika ER-nya dalam rentang ±0,75 poin dari rata-rata ER organik platform.", "Organic posts only. Posts tagged Paid Boost are never featured here. A post qualifies when its ER is within ±0.75 points of the platform's organic average ER."));
+  h += chips("rankp", OWN.map(x => [x, Fmt.platform(x)]), p, true);
+  if (!r || !r.poolSize) return card(h + note(tr(`Belum ada konten ${Fmt.platform(p)} dengan metrik bulan ini.`, `No ${Fmt.platform(p)} posts with metrics this month yet.`)));
+  h += `<div class="body-s c2">${tr(`Rata-rata ER organik ${Fmt.platform(p)}: `, `${Fmt.platform(p)} organic average ER: `)}${esc(Fmt.pct(r.avgEr))}${tr(` · dari ${r.poolSize} konten organik terukur`, ` · from ${r.poolSize} measured organic posts`)}</div>`;
+  const post = id => (m.posts || []).find(x => x.id === id);
+  const ins = id => (m.insights || []).find(x => x.postId === id);
+  h += `<div class="rankhdr top">${tr("3 konten yang works", "3 content that works")}</div>`;
+  if (!r.top.length) h += `<div class="body-s c2">${tr("Belum ada konten yang memenuhi kriteria.", "No posts meet the criteria yet.")}</div>`;
+  r.top.forEach((id, i) => { const x = post(id); if (x) h += postCard(x, ins(id), i + 1, true, r.avgEr); });
+  if (r.top.length > 0 && r.top.length < 3) h += `<div class="body-s cm">${tr(`Hanya ${r.top.length} konten yang memenuhi kriteria.`, `Only ${r.top.length} post(s) meet the criteria.`)}</div>`;
+  h += `<div class="rankhdr bottom">${tr("3 konten yang kurang works", "3 content that underperformed")}</div>`;
+  if (!r.bottom.length) h += `<div class="body-s c2">${tr("Tidak ada konten yang memenuhi kriteria.", "No posts meet the criteria.")}</div>`;
+  r.bottom.forEach((id, i) => { const x = post(id); if (x) h += postCard(x, ins(id), i + 1, false, r.avgEr); });
+  return card(h);
+}
+function postCard(p, ins, rank, top, avgEr) {
+  let h = `<div class="flow">${pill("#" + rank, top ? "st-PUBLISHED" : "st-REJECTED")}${pill(Fmt.platform(p.platform) + " · " + Fmt.type(p.type), "p-cont")}${pill(p.paid ? "Paid Boost" : tr("Organik", "Organic"), p.paid ? "p-paid" : "p-org")}${pill(Fmt.date(p.date), "p-track")}</div>`;
+  h += `<div class="body-m clamp4">${esc(p.desc)}</div>`;
+  h += `<div class="mini">${[["Views", Fmt.num(p.views)], ["Likes", Fmt.num(p.likes)], [tr("Komentar", "Comments"), Fmt.num(p.comments)], ["Share", Fmt.num(p.shares)], ["Saves", Fmt.num(p.saves)], ["ER", Fmt.pct(p.er)]].map(([l, v]) => `<div><span class="label-s cm">${esc(l)}</span><b>${esc(v)}</b></div>`).join("")}</div>`;
+  if (isNum(p.er) && isNum(avgEr)) h += `<div class="label-m num" style="color:${top ? "var(--pub-fg)" : "var(--rej-fg)"}">ER ${esc(Fmt.pct(p.er))} · ${esc(Fmt.signedPts(p.er - avgEr))} ${tr("poin vs rata-rata", "pts vs average")} ${esc(Fmt.pct(avgEr))}</div>`;
+  if (ins) {
+    const box = (t, b) => `<div class="aibox"><span class="h">${esc(t)}</span><span class="body-m">${esc(bi(b) || "-")}</span></div>`;
+    h += box(tr("Konten apa ini", "What it is"), ins.what) + box(top ? tr("Kenapa works", "Why it worked") : tr("Kenapa kurang works", "Why it underperformed"), ins.why) + box(top ? tr("Cara mengulang", "How to repeat it") : tr("Saran perbaikan", "How to improve"), ins.tip);
+  } else h += `<div class="body-s cm">${tr("Analisis AI belum tersedia untuk konten ini.", "AI analysis isn't available for this post yet.")}</div>`;
+  if (p.link) h += `<div><a class="btn outline" href="${esc(p.link)}" target="_blank" rel="noopener">${tr("Lihat konten ↗", "View post ↗")}</a></div>`;
+  return `<div class="post">${h}</div>`;
+}
+function contentList(m, key) {
+  const f = S.postF[key] || (S.postF[key] = { platform: "ALL", type: "ALL", limit: 30 });
+  const all = (m.posts || []).filter(p => p.creator === key);
+  const plats = ["ALL"].concat(["YT", "IG", "TT", "PARTNER"].filter(p => all.some(x => x.platform === p)));
+  const types = ["ALL"].concat(TYPE_ORDER.filter(t => all.some(x => x.type === t)));
+  const list = all.filter(p => (f.platform === "ALL" || p.platform === f.platform) && (f.type === "ALL" || p.type === f.type));
+  let h = sectTitle(tr("Semua konten tayang", "All published content"), tr(`${list.length} konten · ketuk ↗ untuk membuka`, `${list.length} posts · tap ↗ to open`));
+  h += chips("postp", plats.map(p => [p, p === "ALL" ? tr("Semua platform", "All platforms") : Fmt.platform(p)]), f.platform);
+  h += chips("postt", types.map(t => [t, t === "ALL" ? tr("Semua jenis", "All types") : Fmt.type(t)]), f.type);
+  h += `<div class="list">${list.slice(0, f.limit).map(p => {
+    const metric = p.type === "STORY" ? tr("Story · metrik tidak dihitung (-)", "Story · metrics not tracked (-)") : p.pending ? tr("Metrik belum diisi (-)", "Metrics not filled in yet (-)")
+      : `${Fmt.compact(p.views)} views · ${Fmt.compact(p.eng)} eng · ER ${Fmt.pct(p.er)}`;
+    return `<div class="postrow"><div><span class="label-m strong">${esc(Fmt.date(p.date) + " · " + Fmt.platform(p.platform) + " · " + Fmt.type(p.type) + (p.paid ? " · Paid Boost" : ""))}</span>
+      <span class="body-s clamp2">${esc(p.desc)}</span>${p.collab ? `<span class="label-s cm ellipsis">${tr("Kolaborasi: ", "Collab: ")}${esc(p.collab)}</span>` : ""}
+      <span class="label-s c2 num">${esc(metric)}</span></div>${p.link ? `<a class="linkbtn" href="${esc(p.link)}" target="_blank" rel="noopener" aria-label="${tr("Buka konten", "Open post")}">↗</a>` : ""}</div>`;
+  }).join("")}</div>`;
+  if (list.length > f.limit) h += `<div><button class="btn text" data-act="postmore">${tr(`Tampilkan lebih banyak (${list.length - f.limit})`, `Show more (${list.length - f.limit})`)}</button></div>`;
+  return card(h);
+}
+
+/* ---------------- screens: compare ---------------- */
+function ensureCompare() {
+  const months = ((S.index && S.index.months) || []).map(m => m.ym);
+  if (!months.length) return;
+  if (!S.cmpB || !months.includes(S.cmpB)) S.cmpB = ((S.index.months || []).find(m => m.measured > 0) || {}).ym || months[0];
+  if (!S.cmpA || !months.includes(S.cmpA)) S.cmpA = months[months.indexOf(S.cmpB) + 1] || months[months.length - 1];
+  [S.cmpA, S.cmpB].forEach(ym => { if (!cachedMonth(ym) && !S.loading["c" + ym]) { S.loading["c" + ym] = true; setTimeout(() => loadMonth(ym).finally(() => { S.loading["c" + ym] = false; render(); })); } });
+}
+function delta(kind, a, b) {
+  if (!isNum(a) || !isNum(b)) return ["-", "flat"];
+  if (kind === "pct") {
+    const d = b - a;
+    if (Math.abs(d) < 0.005) return ["0", "flat"];
+    return [(d > 0 ? "▲" : "▼") + Fmt.signedPts(d).slice(1), d > 0 ? "up" : "down"];
+  }
+  if (a === 0 && b === 0) return ["0", "flat"];
+  if (a === 0) return [tr("baru", "new"), "up"];
+  const p = (b - a) / Math.abs(a) * 100;
+  if (Math.abs(p) < 0.05) return ["0%", "flat"];
+  return [(p > 0 ? "▲" : "▼") + Fmt.pct(Math.abs(p)).replace(/[.,]\d+%$/, "%"), p > 0 ? "up" : "down"];
+}
+function channelCompare(platform, ca, cb, ma, mb) {
+  const met = c => (platform === "TOTAL" ? c.metrics.total : ((c.metrics.byPlatform || []).find(x => x.platform === platform) || {}).metrics) || {};
+  const cnt = c => (platform === "TOTAL" ? c.volume.total : ((c.volume.byPlatform || []).find(x => x.platform === platform) || {}).counts) || {};
+  const fol = c => {
+    const l = platform === "TOTAL" ? (c.followers || []) : (c.followers || []).filter(f => f.platform === platform);
+    const s = l.filter(f => isNum(f.start)), e = l.filter(f => isNum(f.end));
+    return [l.length && s.length === l.length ? s.reduce((x, f) => x + f.start, 0) : null, l.length && e.length === l.length ? e.reduce((x, f) => x + f.end, 0) : null];
+  };
+  const a = met(ca), b = met(cb), ka = cnt(ca), kb = cnt(cb), [fa0, fa1] = fol(ca), [fb0, fb1] = fol(cb);
+  const types = TYPE_ORDER.filter(t => (ka[t] || 0) > 0 || (kb[t] || 0) > 0);
+  const org = tr("Organik", "Organic");
+  const o = x => x.organic || {}, pb = x => x.paidBoost || {};
+  const R = [];
+  const sec = l => R.push({ sec: l });
+  const row = (l, va, vb, kind, sub) => R.push({ l, va, vb, kind, sub });
+  sec(tr("Konten", "Content"));
+  row(tr("Konten tayang (non-Story)", "Posts (non-Story)"), a.contents || 0, b.contents || 0, "count");
+  types.forEach(t => row(Fmt.type(t), ka[t] || 0, kb[t] || 0, "count", true));
+  sec("Views"); row("Total", a.views, b.views, "num"); row(org, o(a).views, o(b).views, "num", true); row("Paid Boost", pb(a).views, pb(b).views, "num", true);
+  sec("Engagement"); row("Total", a.engagements, b.engagements, "num"); row(org, o(a).engagements, o(b).engagements, "num", true); row("Paid Boost", pb(a).engagements, pb(b).engagements, "num", true);
+  row("Likes", a.likes, b.likes, "num", true); row(tr("Komentar", "Comments"), a.comments, b.comments, "num", true); row("Share & Repost", a.shares, b.shares, "num", true); row("Saves", a.saves, b.saves, "num", true);
+  sec(tr("Rata-rata ER", "Average ER")); row("Total", a.avgEr, b.avgEr, "pct"); row(org, o(a).avgEr, o(b).avgEr, "pct", true); row("Paid Boost", pb(a).avgEr, pb(b).avgEr, "pct", true); row(tr("ER keseluruhan", "Overall ER"), a.overallEr, b.overallEr, "pct", true);
+  sec("Followers"); row(tr("Akhir bulan", "End of month"), fa1, fb1, "num"); row(tr("Pertumbuhan", "Growth"), isNum(fa0) && isNum(fa1) ? fa1 - fa0 : null, isNum(fb0) && isNum(fb1) ? fb1 - fb0 : null, "num", true);
+  const f = (k, v) => (k === "count" ? (isNum(v) ? Fmt.num(v) : "-") : k === "pct" ? Fmt.pct(v) : Fmt.compact(v));
+  const rows = R.map(r => {
+    if (r.sec) return `<div class="tr sec"><span>${esc(r.sec)}</span></div>`;
+    const [dt, dc] = delta(r.kind, r.va, r.vb);
+    return `<div class="tr"><span class="${r.sub ? "sub" : ""}">${esc(r.l)}</span><span class="r">${esc(f(r.kind, r.va))}</span><span class="r semi">${esc(f(r.kind, r.vb))}</span><span class="r label-s ${dc}">${esc(dt)}</span></div>`;
+  }).join("");
+  return card(sectTitle(platform === "TOTAL" ? tr("Semua kanal", "All channels") : Fmt.platform(platform), null, "on") +
+    `<div class="tbl" style="--cols:1.5fr 1fr 1fr .9fr"><div class="tr head"><span></span><span class="r">${esc(Fmt.ym(ma.ym, true))}</span><span class="r">${esc(Fmt.ym(mb.ym, true))}</span><span class="r">Δ</span></div>${rows}</div>`, "p14");
+}
+function compareColumn(key, ma, mb) {
+  const ca = creatorOf(ma, key), cb = creatorOf(mb, key);
+  let h = `<div class="title-l on ${cls(key)}">${esc(Fmt.creator(key))}</div>`;
+  if (!ca || !cb) return `<div class="col ${cls(key)}">${h}${note(tr("Data kreator ini belum lengkap untuk salah satu bulan.", "This creator's data is missing for one of the months."))}</div>`;
+  if ((ma.totals && ma.totals.pending > 0) || (mb.totals && mb.totals.pending > 0)) h += note(tr("Salah satu bulan masih punya konten yang metriknya belum diisi, jadi angkanya bisa berubah.", "One of the months still has posts without metrics, so numbers may still change."));
+  ["TOTAL"].concat(OWN).forEach(p => { h += channelCompare(p, ca, cb, ma, mb); });
+  h += `<div class="body-s cm">${tr("Δ = perubahan dari bulan kiri ke bulan kanan. ER dalam poin persentase.", "Δ = change from the left month to the right month. ER changes are in percentage points.")}</div>`;
+  return `<div class="col ${cls(key)}">${h}</div>`;
+}
+function compareScreen() {
+  ensureCompare();
+  const months = (S.index && S.index.months) || [];
+  const opts = months.map(m => [m.ym, Fmt.ym(m.ym)]);
+  const below = `<div class="row wrap">${dropdown("cmpa", S.cmpA, opts, tr("Bulan pertama", "First month"))}<span class="label-l c2">vs</span>${dropdown("cmpb", S.cmpB, opts, tr("Bulan kedua", "Second month"))}</div>`;
+  const hdr = header({ title: tr("Bandingkan", "Compare"), subtitle: tr("Performa per kanal antar 2 bulan", "Per-channel performance between 2 months"), below });
+  const ma = S.cmpA && cachedMonth(S.cmpA), mb = S.cmpB && cachedMonth(S.cmpB);
+  const loading = (S.loading["c" + S.cmpA] || S.loading["c" + S.cmpB]) ? progress() : "";
+  let body;
+  if (months.length < 2) body = card(empty(tr("Butuh minimal 2 bulan data", "Needs at least 2 months of data"), tr("Data bulan lain akan muncul setelah engine selesai.", "Other months appear once the engine finishes.")));
+  else if (!ma || !mb) body = card(`<div class="c2">${tr("Memuat data bulan…", "Loading month data…")}</div>`);
+  else {
+    const narrow = window.matchMedia("(max-width: 599px)").matches;
+    if (narrow) body = `<div class="${cls(S.cmpCreator)}">${chips("cmpc", [["DEDY", "Dedy Irvan"], ["ANYA", "Anya"]], S.cmpCreator)}</div>` + compareColumn(S.cmpCreator, ma, mb);
+    else body = `<div class="two">${compareColumn("DEDY", ma, mb)}${compareColumn("ANYA", ma, mb)}</div>`;
+  }
+  return hdr + loading + `<main class="page">${body}</main>`;
+}
+
+/* ---------------- screens: ideas & client decisions ---------------- */
+const ideaById = id => ((S.ideas && S.ideas.ideas) || []).find(i => i.id === id);
+const decisionOf = i => (S.edits[i.id] ? S.edits[i.id].decision : (i.decision && i.decision.status)) || "PENDING";
+const savedDecision = i => (i.decision && i.decision.status) || "PENDING";
+function ideasScreen() {
+  const ideas = (S.ideas && S.ideas.ideas) || [];
+  const f = S.idF;
+  const months = ["ALL"].concat([...new Set(ideas.map(i => i.proposedYm).filter(Boolean))].sort().reverse());
+  if (!months.includes(f.month)) f.month = "ALL";
+  const base = ideas.filter(i => (f.creator === "ALL" || i.creator === f.creator) && (f.month === "ALL" || i.proposedYm === f.month));
+  const order = ["PENDING"].concat(DECISIONS);
+  const list = base.filter(i => f.status === "ALL" || savedDecision(i) === f.status)
+    .sort((a, b) => (b.proposedYm || "").localeCompare(a.proposedYm || "") || order.indexOf(savedDecision(a)) - order.indexOf(savedDecision(b)) || (a.creator || "").localeCompare(b.creator || ""));
+  const pal = f.creator === "ANYA" ? "anya" : "dedy";
+  let filter = sectTitle(tr("Filter", "Filter"), tr(`${Math.min(list.length, f.limit)} dari ${list.length} ide ditampilkan · total ${ideas.length}`, `Showing ${Math.min(list.length, f.limit)} of ${list.length} ideas · ${ideas.length} in total`));
+  filter += `<div class="${pal}" style="display:flex;flex-direction:column;gap:8px">${chips("idc", [["ALL", tr("Semua kreator", "All creators")], ["DEDY", "Dedy Irvan"], ["ANYA", "Anya"]], f.creator)}
+    ${chips("ids", [["ALL", tr("Semua keputusan", "All decisions")]].concat(order.map(s => [s, Fmt.decision(s)])), f.status)}</div>`;
+  filter += `<div class="row"><span class="label-l c2">${tr("Bulan usulan: ", "Proposed month: ")}</span>${dropdown("idm", f.month, months.map(m => [m, m === "ALL" ? tr("Semua bulan", "All months") : Fmt.ym(m)]), tr("Bulan usulan", "Proposed month"))}</div>`;
+  if (S.loading.ideas) filter += progress();
+  let h = `<div class="span">${card(filter)}</div><div class="span">${ideaSummary(base)}</div>`;
+  if (!ideas.length && !S.loading.ideas) h += `<div class="span">${card(empty(tr("Belum ada data ide", "No idea data yet"), tr("Engine belum memproses file Content Ideas.", "The engine hasn't processed the Content Ideas files yet.")))}</div>`;
+  else if (ideas.length && !list.length) h += `<div class="span">${card(empty(tr("Tidak ada ide", "No ideas"), tr("Tidak ada ide yang cocok dengan filter ini.", "No ideas match these filters.")))}</div>`;
+  h += list.slice(0, f.limit).map(ideaCard).join("");
+  if (list.length > f.limit) h += `<div class="span" style="text-align:center"><button class="btn outline" data-act="idmore">${tr(`Tampilkan lebih banyak (${list.length - f.limit})`, `Show more (${list.length - f.limit})`)}</button></div>`;
+  const hdr = header({ title: "Content Ideas", subtitle: tr("Usulan ide untuk Dedy & Anya. Pilih keputusan Anda untuk setiap ide.", "Ideas proposed for Dedy & Anya. Choose your decision for each idea.") });
+  return hdr + `<main class="page"><div class="ideas">${h}</div><div style="height:${Object.keys(S.edits).length ? 72 : 0}px"></div></main>`;
+}
+function ideaSummary(ideas) {
+  const order = DECISIONS.concat(["PENDING"]);
+  let h = sectTitle(tr("Keputusan klien", "Client decisions"), tr("Berapa ide yang disetujui, disesuaikan, ditunda, ditolak, atau masih menunggu keputusan", "How many ideas were approved, adjusted, put on hold, rejected, or still await a decision"));
+  CREATORS.forEach(k => {
+    const mine = ideas.filter(i => i.creator === k);
+    if (!mine.length) return;
+    const n = Object.fromEntries(order.map(s => [s, mine.filter(i => savedDecision(i) === s).length]));
+    h += `<div class="${cls(k)}" style="display:flex;flex-direction:column;gap:6px"><div class="row"><span class="label-l on grow">${esc(Fmt.creator(k))}</span><span class="label-m c2">${mine.length} ${tr("ide", "ideas")}</span></div>
+      ${stack(order.map(s => ({ v: n[s], c: DEC_COLORS[s], t: Fmt.decision(s) })), true)}
+      <div class="body-s c2">${esc(order.map(s => `${Fmt.decision(s)} ${n[s]}`).join(" · "))}</div></div>`;
+  });
+  h += legend(order.map(s => [Fmt.decision(s), DEC_COLORS[s]]));
+  h += note(tr("Keputusan Anda langsung tercatat di sheet Content Ideas (kolom \"Keputusan Klien\") setelah menekan Kirim. Status eksekusi (Sudah Dipublikasi, dsb.) tetap diisi oleh tim PUJAKARYA.", "Your decision is written to the Content Ideas sheet (\"Client Decision\" column) once you press Send. The execution status (Published, etc.) is still filled in by the PUJAKARYA team."));
+  return card(h);
+}
+function ideaCard(i) {
+  const k = cls(i.creator), d = decisionOf(i), ed = S.edits[i.id];
+  let h = `<div class="flow">${pill(Fmt.creatorShort(i.creator), "p-contS")}${pill(Fmt.decision(savedDecision(i)), "dc-" + savedDecision(i))}${pill(tr("Eksekusi: ", "Execution: ") + Fmt.ideaStatus(i.status), "st-" + (i.status || "PENDING"))}${i.format ? pill(i.format, "p-track") : ""}</div>`;
+  h += `<div class="title-s">${esc(i.title)}</div>`;
+  if (i.rubric) h += `<div class="body-s strong">${esc(i.rubric)}</div>`;
+  h += `<div class="label-m c2">${tr("Diusulkan: ", "Proposed: ")}${esc(Fmt.ym(i.proposedYm, true))}${i.executedYm ? tr("  →  Tayang: ", "  →  Published: ") + esc(Fmt.ym(i.executedYm, true)) : ""}</div>`;
+  if (i.angle) h += `<div class="body-s c2 clamp4">${esc(TextNumbers(i.angle))}</div>`;
+  const n = bi(i.note);
+  if (n) h += `<div class="body-s">${esc(n)}</div>`;
+  if ((i.links || []).length) h += `<div class="flow">${i.links.map(l => `<a class="linkbtn" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(Fmt.platform(l.platform))} ↗</a>`).join(" ")}</div>`;
+  // decision
+  let dec = `<div class="row"><span class="label-l grow">${tr("Keputusan Anda", "Your decision")}</span>${ed ? pill(tr("Belum dikirim", "Not sent yet"), "st-ADAPTED") : ""}</div>`;
+  dec += `<div class="seg" role="group" aria-label="${tr("Keputusan", "Decision")}">${DECISIONS.map(s => `<button class="dc-${s}" data-act="decide" data-id="${esc(i.id)}" data-v="${s}" aria-pressed="${d === s}">${esc(Fmt.decision(s))}</button>`).join("")}</div>`;
+  const noteVal = ed ? ed.note || "" : (i.decision && i.decision.note) || "";
+  if (d !== "PENDING" || noteVal) dec += `<label class="field"><span class="label-m c2">${d === "ADJUSTED" ? tr("Apa yang perlu disesuaikan? (opsional)", "What should be adjusted? (optional)") : tr("Catatan untuk tim (opsional)", "Note for the team (optional)")}</span><textarea data-act="note" data-id="${esc(i.id)}" maxlength="500" rows="2">${esc(noteVal)}</textarea></label>`;
+  const meta = [];
+  if (i.decision && i.decision.at) meta.push(tr("Diputuskan ", "Decided ") + Fmt.dateTime(i.decision.at));
+  dec += `<div class="row">${meta.length ? `<span class="label-s cm grow">${esc(meta.join(" · "))}</span>` : `<span class="grow"></span>`}
+    ${ed ? `<button class="btn text sm" data-act="undo" data-id="${esc(i.id)}">${tr("Urungkan", "Undo")}</button>` : d !== "PENDING" ? `<button class="btn text sm" data-act="decide" data-id="${esc(i.id)}" data-v="PENDING">${tr("Hapus keputusan", "Clear decision")}</button>` : ""}</div>`;
+  h += `<div class="decbox">${dec}</div>`;
+  if (i.sourceUrl) h += `<a class="src" href="${esc(i.sourceUrl)}" target="_blank" rel="noopener">${tr("Sumber: ", "Source: ")}${esc(i.source || "Sheet")} ↗</a>`;
+  return `<article class="card p16 ${k}" data-idea="${esc(i.id)}">${h}</article>`;
+}
+function renderSaveBar() {
+  const bar = document.getElementById("savebar");
+  const n = Object.keys(S.edits).length;
+  if (!n || route().tab !== "ideas" || !S.code) { bar.hidden = true; return; }
+  bar.hidden = false;
+  bar.innerHTML = `<span class="label-l grow">${S.saving ? tr("Mengirim keputusan…", "Sending decisions…") : tr(`${n} keputusan belum dikirim`, `${n} decision(s) not sent yet`)}</span>
+    <button class="btn text" data-act="discard" ${S.saving ? "disabled" : ""}>${tr("Batal", "Discard")}</button>
+    <button class="btn" data-act="save" ${S.saving ? "disabled" : ""}>${S.saving ? `<span class="spin"></span>` : ""}${tr("Kirim keputusan", "Send decisions")}</button>`;
+}
+
+/* ---------------- screens: settings ---------------- */
+function settingsScreen() {
+  const idx = S.index;
+  let lang = sectTitle(tr("Bahasa", "Language"), tr("Semua menu dan hasil analisis AI ikut berganti.", "All menus and AI analysis switch too.")) + `<div>${langToggle()}</div>`;
+  const entries = (S.log && S.log.entries) || [];
+  let log = sectTitle("Update Log", tr("Riwayat pembaruan data (otomatis Jumat 17:00 WIB & manual) dan keputusan klien", "Data update history (auto Fri 17:00 WIB & manual) and client decisions"));
+  if (S.loading.log) log += progress();
+  log += entries.length ? entries.slice(0, 30).map(e => `<div class="logentry"><div class="row"><span class="label-l grow">${esc(Fmt.dateTime(e.at))}</span>${pill(Fmt.runStatus(e.status), e.status === "SUCCESS" ? "st-PUBLISHED" : e.status === "FAILED" ? "st-REJECTED" : "st-ADAPTED")}</div>
+      <span class="label-m c2">${esc(Fmt.trigger(e.trigger))}</span><span class="body-s">${esc(bi(e.summary) || "-")}</span>
+      ${(e.errors || []).length ? `<details class="err"><summary>${tr(`Lihat detail kendala (${e.errors.length})`, `See issue details (${e.errors.length})`)}</summary><ul class="body-s c2">${e.errors.map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>` : ""}</div>`).join("")
+    : `<div class="body-m c2">${tr("Belum ada riwayat.", "No history yet.")}</div>`;
+  log += `<div><button class="btn outline sm" data-act="reloadlog">${tr("Muat ulang log", "Reload log")}</button></div>`;
+  let conn = sectTitle(tr("Koneksi engine", "Engine connection"), tr("Data diambil dari engine Apps Script milik PUJAKARYA", "Data comes from PUJAKARYA's Apps Script engine"));
+  conn += `<div class="body-m">${idx ? tr("Terhubung · engine v", "Connected · engine v") + esc(idx.engineVersion || "?") + (idx.aiEnabled ? " · AI " + tr("aktif", "on") : tr(" · AI belum aktif", " · AI not configured")) : "-"}</div>`;
+  conn += `<div class="body-s c2">${tr("Kode akses tersimpan di browser ini saja.", "The access code is saved in this browser only.")}</div>`;
+  conn += `<div><button class="btn outline sm" data-act="signout">${tr("Keluar", "Sign out")}</button></div>`;
+  return header({ title: tr("Pengaturan", "Settings"), subtitle: null }) + `<main class="page"><div class="two"><div class="col">${card(lang)}${card(conn)}</div><div class="col">${card(log)}</div></div></main>`;
+}
+
+/* ---------------- setup (access code) ---------------- */
+function setupScreen() {
+  const needUrl = !CFG.engineUrl;
+  return `<div class="setup">
+    <img class="logo" src="icons/mark.svg" alt="">
+    <div><h1 class="headline" style="margin:0">DMG Dashboard</h1><div class="body-m c2">Paman Dedy × Anya MalaikaGallery · PUJAKARYA</div></div>
+    ${card(`${sectTitle(tr("Hubungkan", "Connect"), tr("Masukkan kode akses dari tim PUJAKARYA. Kode ini cukup dimasukkan sekali di browser ini.", "Enter the access code from the PUJAKARYA team. You only need to do this once in this browser."))}
+      <form id="setupform" style="display:flex;flex-direction:column;gap:12px">
+        ${needUrl ? `<label class="field"><span class="label-m c2">${tr("URL engine (Apps Script)", "Engine URL (Apps Script)")}</span><input name="url" type="url" required placeholder="https://script.google.com/macros/s/…/exec" value="${esc(S.url)}"></label>` : ""}
+        <label class="field"><span class="label-m c2">${tr("Kode akses (mis. DMG-ABC123)", "Access code (e.g. DMG-ABC123)")}</span><input name="code" required autocomplete="off" autocapitalize="characters" spellcheck="false" value="${esc(S.code)}"></label>
+        ${S.setupError ? note(S.setupError, true) : ""}
+        <div><button class="btn" type="submit" ${S.connecting ? "disabled" : ""}>${S.connecting ? `<span class="spin"></span>` + tr("Menghubungkan…", "Connecting…") : tr("Hubungkan", "Connect")}</button></div>
+      </form>`)}
+    <div>${langToggle()}</div></div>`;
+}
+async function connect(url, code) {
+  S.connecting = true; S.setupError = null; render();
+  try {
+    const idx = await api({ action: "index" }, { url, code });
+    S.url = url; S.code = code; LS.set("url", url); LS.set("code", code);
+    S.index = idx; LS.set("index", idx); S.selectedYm = pickMonth(idx, null);
+    S.connecting = false; render();
+    if (S.selectedYm) loadMonth(S.selectedYm);
+    loadIdeas(); loadLog();
+  } catch (e) { S.connecting = false; S.setupError = errorText(e); render(); }
+}
+function signOut(msg) {
+  ["code", "index", "ideas", "log", "edits"].forEach(LS.del);
+  LS.get("mkeys", []).forEach(k => LS.del("m:" + k)); LS.del("mkeys");
+  Object.assign(S, { code: "", index: null, ideas: null, log: null, months: {}, edits: {}, setupError: msg || null });
+  render();
+}
+
+/* ---------------- render ---------------- */
+const NAV = [["home", "home", "Beranda", "Home"], ["compare", "date", "Bandingkan", "Compare"], ["ideas", "star", "Ide Konten", "Ideas"], ["settings", "settings", "Pengaturan", "Settings"]];
+let lastKey = "";
+function render() {
+  document.documentElement.lang = S.lang;
+  const view = document.getElementById("view");
+  const configured = !!(S.code && S.url);
+  document.getElementById("rail").hidden = !configured;
+  document.getElementById("bottom").hidden = !configured;
+  if (!configured) {
+    // keep typed values while re-rendering the setup form
+    const fm = document.getElementById("setupform");
+    if (fm) { if (fm.url) S.url = fm.url.value; if (fm.code) S.code = fm.code.value; }
+    view.innerHTML = setupScreen();
+    if (fm) S.code = "";
+    renderSaveBar();
+    return;
+  }
+  const r = route();
+  const navHtml = NAV.map(([t, ic, id, en]) => `<a class="navitem" href="#/${t}" ${r.tab === t ? 'aria-current="page"' : ""}><span class="ind">${icon(ic)}</span><span>${tr(id, en)}</span></a>`).join("");
+  document.getElementById("rail").innerHTML = navHtml;
+  document.getElementById("bottom").innerHTML = navHtml;
+  // keep focus and caret in a note box across re-renders
+  const ae = document.activeElement;
+  const keep = ae && ae.dataset && ae.dataset.act === "note" ? { id: ae.dataset.id, s: ae.selectionStart, e: ae.selectionEnd } : null;
+  const html = r.creator ? creatorScreen(r.creator) : r.tab === "compare" ? compareScreen() : r.tab === "ideas" ? ideasScreen() : r.tab === "settings" ? settingsScreen() : homeScreen();
+  view.innerHTML = html;
+  if (keep) {
+    const el = view.querySelector(`textarea[data-act="note"][data-id="${CSS.escape(keep.id)}"]`);
+    if (el) { el.focus(); try { el.setSelectionRange(keep.s, keep.e); } catch (e) {} }
+  }
+  const key = r.tab + (r.creator || "");
+  if (key !== lastKey) { window.scrollTo(0, 0); lastKey = key; }
+  document.title = (r.creator ? Fmt.creator(r.creator) + " · " : "") + "DMG Dashboard";
+  renderSaveBar();
+}
+
+let toastTimer = null;
+function toast(msg, ms = 4500) {
+  const el = document.getElementById("toast");
+  el.textContent = msg; el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+/* ---------------- events ---------------- */
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-act]");
+  if (!b || b.tagName === "SELECT" || b.tagName === "TEXTAREA") return;
+  const act = b.dataset.act, v = b.dataset.v;
+  switch (act) {
+    case "lang": S.lang = v; LS.set("lang", v); render(); break;
+    case "back": go("#/home"); break;
+    case "refresh": manualRefresh(); break;
+    case "rankp": { const k = route().creator; if (k) { S.rankP[k] = v; render(); } break; }
+    case "postp": case "postt": { const k = route().creator; if (k) { const f = S.postF[k]; if (act === "postp") f.platform = v; else f.type = v; f.limit = 30; render(); } break; }
+    case "postmore": { const k = route().creator; if (k) { S.postF[k].limit += 30; render(); } break; }
+    case "cmpc": S.cmpCreator = v; render(); break;
+    case "idc": S.idF.creator = v; S.idF.limit = 40; render(); break;
+    case "ids": S.idF.status = v; S.idF.limit = 40; render(); break;
+    case "idmore": S.idF.limit += 40; render(); break;
+    case "decide": {
+      setEdit(b.dataset.id, { decision: v === "PENDING" ? null : v });
+      render(); break;
+    }
+    case "undo": delete S.edits[b.dataset.id]; LS.set("edits", S.edits); render(); break;
+    case "discard": S.edits = {}; LS.set("edits", S.edits); render(); break;
+    case "save": saveDecisions(); break;
+    case "reloadlog": loadLog(); break;
+    case "signout": signOut(); break;
+  }
+});
+document.addEventListener("change", e => {
+  const el = e.target, act = el.dataset && el.dataset.act;
+  if (act === "month") { S.selectedYm = el.value; render(); loadMonth(el.value); }
+  else if (act === "cmpa") { S.cmpA = el.value; render(); }
+  else if (act === "cmpb") { S.cmpB = el.value; render(); }
+  else if (act === "idm") { S.idF.month = el.value; S.idF.limit = 40; render(); }
+});
+document.addEventListener("input", e => {
+  const el = e.target;
+  if (el.dataset && el.dataset.act === "note") {
+    const id = el.dataset.id, idea = ideaById(id);
+    const cur = S.edits[id] || { decision: (idea && idea.decision && idea.decision.status) || null };
+    setEdit(id, { decision: cur.decision, note: el.value });
+    // update only the bits that change, so typing isn't interrupted
+    renderSaveBar();
+    const art = el.closest("article");
+    if (art && !!S.edits[id] !== !!art.querySelector('[data-act="undo"]')) render();
+  }
+});
+document.addEventListener("submit", e => {
+  if (e.target.id !== "setupform") return;
+  e.preventDefault();
+  const fm = e.target;
+  const url = (fm.url ? fm.url.value : CFG.engineUrl || S.url).trim();
+  const code = fm.code.value.trim().toUpperCase();
+  connect(url, code);
+});
+addEventListener("hashchange", render);
+let wasNarrow = matchMedia("(max-width: 599px)").matches;
+addEventListener("resize", () => { const n = matchMedia("(max-width: 599px)").matches; if (n !== wasNarrow) { wasNarrow = n; render(); } });
+addEventListener("visibilitychange", () => {
+  // like the app: refresh when the page comes back to the front, at most every 5 minutes
+  if (document.visibilityState === "visible" && S.code && Date.now() - lastSync > 5 * 60 * 1000) sync();
+});
+
+/* ---------------- boot ---------------- */
+let lastSync = 0;
+function sync() {
+  lastSync = Date.now();
+  loadIndex(); loadIdeas(); loadLog();
+}
+function boot() {
+  // a shared link can carry the code: …/#code=DMG-ABC123 (it is removed from the address bar right away)
+  const m = /[#&?]code=([A-Za-z0-9-]+)/.exec(location.hash + location.search);
+  if (m) {
+    const code = m[1].toUpperCase();
+    history.replaceState(null, "", location.pathname + "#/home");
+    if (S.url) { S.code = ""; connect(S.url, code); return; }
+    S.code = code;
+  }
+  if (S.index) S.selectedYm = pickMonth(S.index, null);
+  render();
+  if (S.code && S.url) { sync(); if (S.index && S.index.job && S.index.job.running) poll(); }
+}
+boot();
+})();

@@ -120,6 +120,7 @@ function sheetObj(rows) {
     getLastColumn: () => width(),
     getLastRow: () => rows.length,
     getRange: (r, c, nr = 1, nc = 1) => ({
+      setNumberFormat() { return this; },
       getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => ((rows[r - 1 + i] || [])[c - 1 + j]) ?? '')),
       getDisplayValues() { return this.getValues().map(row => row.map(v => String(v))); },
       getDisplayValue: () => String(((rows[r - 1] || [])[c - 1]) ?? ''),
@@ -296,6 +297,48 @@ test('setIdeas (POST): writes every copy in the sheet language, adds link, updat
   ctx.resumeNow();
   const again = get({ action: 'ideas', code: propsMap.ACCESS_CODE }).ideas.find(i => i.id === pending.id);
   assert.strictEqual(again.status, 'PUBLISHED');
+});
+
+test('setDecisions (POST): client decision columns added in the sheet language, kept apart from Status, survive a rebuild', () => {
+  const post = body => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(body) } }).content);
+  const ideas = get({ action: 'ideas', code: propsMap.ACCESS_CODE }).ideas;
+  const dedy = ideas.find(i => i.title === 'Ide belum jalan');
+  const anya = ideas.find(i => i.title === 'Anya art tutorial');
+  assert.strictEqual(post({ code: 'nope', action: 'setDecisions', changes: [] }).error, 'UNAUTHORIZED');
+  const r = post({ code: propsMap.ACCESS_CODE, action: 'setDecisions', changes: [
+    { id: dedy.id, decision: 'ON_HOLD', note: 'Tunggu momen Lebaran' },
+    { id: anya.id, decision: 'APPROVED' },
+    { id: anya.id, decision: 'MAYBE' },
+  ] });
+  assert.strictEqual(r.updated, 2);
+  assert.strictEqual(r.failed.length, 1);
+  assert.strictEqual(r.failed[0].error, 'BAD_DECISION');
+  const novTab = files.ideaD.tabs['Dedy - Content Ideas'];
+  const hdr = novTab.find(x => x.includes('Keputusan Klien'));
+  assert.ok(hdr, 'Indonesian decision header added');
+  const c = hdr.indexOf('Keputusan Klien');
+  assert.strictEqual(hdr[c + 1], 'Catatan Klien');
+  assert.strictEqual(hdr[c + 2], 'Waktu Keputusan');
+  const row = novTab.find(x => x[2] === 'Ide belum jalan');
+  assert.strictEqual(row[c], 'Ditunda');
+  assert.strictEqual(row[c + 1], 'Tunggu momen Lebaran');
+  assert.strictEqual(row[7], 'Dipublikasi', 'team Status column untouched');
+  const aTab = files.ideaA.tabs['Anya - Content Ideas'];
+  const ah = aTab.find(x => x.includes('Client Decision'));
+  assert.ok(ah, 'English decision header added');
+  assert.strictEqual(aTab.find(x => x[2] === 'Anya art tutorial')[ah.indexOf('Client Decision')], 'Approved');
+  let after = get({ action: 'ideas', code: propsMap.ACCESS_CODE }).ideas.find(i => i.id === dedy.id);
+  assert.strictEqual(after.decision.status, 'ON_HOLD');
+  assert.strictEqual(after.decision.note, 'Tunggu momen Lebaran');
+  assert.strictEqual(after.status, 'PUBLISHED');
+  assert.strictEqual(get({ action: 'log', code: propsMap.ACCESS_CODE }).entries[0].trigger, 'CLIENT');
+  files.ideaD.updated = new Date(); files.ideaA.updated = new Date();
+  ctx.resumeNow();
+  after = get({ action: 'ideas', code: propsMap.ACCESS_CODE }).ideas.find(i => i.id === dedy.id);
+  assert.strictEqual(after.decision.status, 'ON_HOLD', 'read back from the sheet on the next run');
+  // clearing
+  post({ code: propsMap.ACCESS_CODE, action: 'setDecisions', changes: [{ id: dedy.id, decision: 'NONE' }] });
+  assert.strictEqual(get({ action: 'ideas', code: propsMap.ACCESS_CODE }).ideas.find(i => i.id === dedy.id).decision, null);
 });
 
 test('log entry written with bilingual summary', () => {

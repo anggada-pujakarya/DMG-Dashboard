@@ -1,0 +1,52 @@
+name: Deploy website
+
+# Publishes web/ (the client website) to GitHub Pages.
+# The page reads live data from the Apps Script engine, so data updates don't need a redeploy.
+# Optional repository variable ENGINE_URL (the same one the APK uses) is written into web/config.js,
+# so visitors only need the access code. Without it, the site asks for the engine URL too.
+on:
+  push:
+    branches: [main]
+    paths: ['web/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write engine URL into config.js
+        env:
+          ENGINE_URL: ${{ vars.ENGINE_URL }}
+        run: |
+          node -e '
+            const url = (process.env.ENGINE_URL || "").trim();
+            if (url && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) {
+              console.log("::warning::ENGINE_URL does not look like an Apps Script web app URL (…/exec). Writing it anyway.");
+            }
+            if (!url) console.log("::notice::ENGINE_URL is not set, so the website will ask visitors for the engine URL.");
+            require("fs").writeFileSync("web/config.js", "window.DMG_CONFIG = " + JSON.stringify({ engineUrl: url }) + ";\n");
+          '
+          node --check web/app.js
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
