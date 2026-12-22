@@ -209,6 +209,8 @@ hr.div { border: 0; border-top: 1px solid var(--border); margin: 0; width: 100%;
 .field input, .field textarea { border: 1px solid var(--outline); border-radius: 8px; padding: 10px 12px; font-size: 14px; background: #fff; width: 100%; }
 .field textarea { min-height: 64px; resize: vertical; }
 .linkbtn { background: none; border: 0; padding: 6px 0; color: var(--strong); font-weight: 500; cursor: pointer; text-decoration: none; font-size: 14px; }
+.refs { align-items: center; column-gap: 12px; }
+.refs .linkbtn { overflow-wrap: anywhere; }
 .src { font-size: 11px; line-height: 15px; color: var(--muted); text-decoration: none; }
 .src:hover { text-decoration: underline; }
 

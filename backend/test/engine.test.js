@@ -285,6 +285,28 @@ test('post links in Anya\'s "Strategic Rationale" are picked up, its text and Re
   assert.strictEqual(rows[1].sheetLinks.length, 0);
 });
 
+test('reference links are sent for every status, apart from the post links', () => {
+  const hdr = ['No.', 'Judul / Working Title', 'Basis / Turunan', 'Angle / Hook', 'Catatan Produksi & Perangkat', 'Referensi Gambar', 'Status', 'Hasil Pertimbangan / Link Tayang'];
+  const rows = ctx.parseIdeaValues_([hdr,
+    ['1', 'Harga RAM naik terus', 'x', 'y'.repeat(500) + ' https://www.gwi.com/blog/bnpl', '[Footage: data - https://tech.yahoo.com/a-1.html] Sajikan.', 'https://cdn.x.com/a.PNG?s=1, https://x.com/b.mp4', 'Disetujui', 'https://youtu.be/post'],
+    ['2', 'Belum tayang sama sekali', 'https://www.instagram.com/harrison.how/', '-', '-', '-', 'Diusulkan', ''],
+    ['3', 'Tidak ada referensi', '-', '-', 'Link: https://www.instagram.com/reel/A/', '', 'Sudah Tayang', ''],
+  ], 'DEDY', '202610', { name: 'Oct', url: 'o' });
+  const out = Array.from(rows, r => JSON.parse(JSON.stringify(ctx.resolveSheetIdea_(r, {}))));
+  assert.deepStrictEqual(out[0].links, [{ platform: 'YT', url: 'https://youtu.be/post' }]);
+  assert.deepStrictEqual(out[0].refs, [
+    { platform: null, kind: 'LINK', host: 'gwi.com', url: 'https://www.gwi.com/blog/bnpl' },
+    { platform: null, kind: 'LINK', host: 'tech.yahoo.com', url: 'https://tech.yahoo.com/a-1.html' },
+    { platform: null, kind: 'IMAGE', host: 'cdn.x.com', url: 'https://cdn.x.com/a.PNG?s=1' },
+    { platform: null, kind: 'VIDEO', host: 'x.com', url: 'https://x.com/b.mp4' },
+  ]);
+  assert.strictEqual(out[1].status, 'PENDING');
+  assert.deepStrictEqual(out[1].refs.map(r => r.platform), ['IG']);
+  assert.deepStrictEqual([out[2].links.length, out[2].refs.length], [1, 0], 'a post link in the notes is still a post link');
+  const copy = Object.assign({}, rows[1], { proposedYm: '202611', refLinks: ['https://youtu.be/ref', rows[1].refLinks[0]] });
+  assert.deepStrictEqual(Array.from(ctx.dedupeIdeas_([rows[1], copy])[0].refLinks), ['https://www.instagram.com/harrison.how/', 'https://youtu.be/ref']);
+});
+
 test('idea parse + dedupe keeps earliest month and executed status', () => {
   const hdr = ['No.', 'Rubrik / Series', 'Judul / Working Title', 'Format', 'Basis / Turunan', 'Angle / Hook', 'Catatan Produksi', 'Status', 'Hasil Pertimbangan'];
   const oct = [hdr, ['1', 'Bedah Masalah', '15 Catatan Kritis iPhone 18 Pro', 'Long-form', 'x', 'angle', 'notes', 'Tervalidasi', 'Tervalidasi (Akurat Sesuai): Dieksekusi 19 Okt']];

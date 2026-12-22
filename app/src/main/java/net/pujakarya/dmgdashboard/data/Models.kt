@@ -177,6 +177,10 @@ data class MonthData(
 @Serializable
 data class IdeaLink(val platform: String? = null, val url: String)
 
+/** A reference the team pasted for an idea (not its post): kind is IMAGE, VIDEO or LINK. */
+@Serializable
+data class IdeaRef(val platform: String? = null, val kind: String? = null, val host: String? = null, val url: String)
+
 @Serializable
 data class Idea(
     val id: String,
@@ -190,6 +194,7 @@ data class Idea(
     val status: String = "PENDING",
     val executedYm: String? = null,
     val links: List<IdeaLink> = emptyList(),
+    val refs: List<IdeaRef> = emptyList(),
     val note: Bi? = null,
     val source: String? = null,
     val sourceUrl: String? = null,
