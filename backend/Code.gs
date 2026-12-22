@@ -16,7 +16,7 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.3.1';
+var ENGINE_VERSION = '1.3.2';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -704,10 +704,30 @@ function classifySheetStatus_(status, hasil, creator) {
 }
 
 function extractUrls_(text) {
-  var m = String(text || '').match(/https?:\/\/[^\s,;)"']+/g) || [];
+  var m = String(text || '').match(/https?:\/\/[^\s,;)\]<>"']+/g) || [];
   var out = [];
-  m.forEach(function (u) { if (out.indexOf(u) < 0) out.push(u); });
+  m.forEach(function (u) { u = u.replace(/[.!?:]+$/, ''); if (out.indexOf(u) < 0) out.push(u); });
   return out;
+}
+
+/**
+ * Links in an idea row that are not its post links: the "Reference Link" column, and any link pasted in another
+ * column (angle, basis, production notes, a new image/video column...).
+ */
+function referenceUrls_(header, row, idx) {
+  var skip = [idx.hasil, idx.rationale, idx.status, idx.decision, idx.decisionNote, idx.decidedAt];
+  var text = row.filter(function (_, i) {
+    return skip.indexOf(i) < 0 && !/TAYANG|PUBLISHED|POST LINK|LINK POST/.test(norm_(header[i]));
+  }).map(clean_).join(' ');
+  return extractUrls_(text);
+}
+
+/** What a reference link points to, so the app and website can name its button. */
+function describeRef_(url) {
+  var host = (/^https?:\/\/([^\/?#]+)/i.exec(url) || ['', ''])[1].toLowerCase().replace(/^(www|m)\./, '');
+  var path = url.replace(/[?#].*$/, '');
+  var kind = /\.(jpe?g|png|gif|webp|heic|avif|svg)$/i.test(path) ? 'IMAGE' : (/\.(mp4|mov|webm|m4v|avi)$/i.test(path) ? 'VIDEO' : 'LINK');
+  return { platform: platformFromUrl_(url), kind: kind, host: host, url: url };
 }
 
 function normUrl_(u) {
@@ -745,6 +765,7 @@ function parseIdeaValues_(values, creator, ym, source) {
       sheetStatus: status || null,
       sheetResult: hasil.slice(0, 500) || null,
       sheetLinks: extractUrls_(linkText),
+      refLinks: referenceUrls_(values[header.row], row, header.idx),
       sheetClass: classifySheetStatus_(status, hasil, creator),
       decision: classifyDecision_(cell_(row, header.idx.decision)),
       decisionNote: clean_(cell_(row, header.idx.decisionNote)).slice(0, 500) || null,
@@ -775,6 +796,7 @@ function dedupeIdeas_(ideas) {
     var best = (CLASS_RANK_[it.sheetClass] > CLASS_RANK_[merged.sheetClass]) ? it : merged;
     merged.sheetStatus = best.sheetStatus; merged.sheetResult = best.sheetResult; merged.sheetClass = best.sheetClass;
     merged.sheetLinks = best.sheetLinks;
+    merged.refLinks = (cur.refLinks || []).concat(it.refLinks || []).filter(function (u, i, arr) { return arr.indexOf(u) === i; });
     // Client decision: the copy that has one wins; with two, the later decision time wins.
     var dsrc = !merged.decision ? it : (!it.decision ? merged : (String(it.decidedAt || '') > String(merged.decidedAt || '') ? it : merged));
     merged.decision = dsrc.decision || null; merged.decisionNote = dsrc.decisionNote || null; merged.decidedAt = dsrc.decidedAt || null;
@@ -1419,15 +1441,20 @@ function resolveSheetIdea_(it, byUrl) {
   if (status === 'PUBLISHED' || status === 'ADAPTED') {
     (it.sheetLinks || []).forEach(function (u) {
       var p = byUrl[normUrl_(u)];
+      // An article or image linked in the production notes is a reference, not a post.
+      if (!p && !platformFromUrl_(u) && (it.refLinks || []).indexOf(u) >= 0) return;
       var pl = p ? (p.platform === 'PARTNER' ? (p.sub || 'PARTNER') : p.platform) : platformFromUrl_(u);
       if (p && (!executedYm || p.id.slice(0, 6) < executedYm)) executedYm = p.id.slice(0, 6);
       links.push({ platform: pl, url: u });
     });
   }
+  var refs = (it.refLinks || []).filter(function (u) {
+    return !links.some(function (l) { return l.url === u; });
+  }).slice(0, 8).map(describeRef_);
   var note = it.sheetResult ? String(it.sheetResult).replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim() : '';
   return {
     id: it.id, creator: it.creator, proposedYm: it.proposedYm, title: it.title, rubric: it.rubric, format: it.format,
-    angle: it.angle, sheetStatus: it.sheetStatus, status: status, executedYm: executedYm, links: links.slice(0, 6),
+    angle: it.angle, sheetStatus: it.sheetStatus, status: status, executedYm: executedYm, links: links.slice(0, 6), refs: refs,
     note: note ? { id: note, en: note } : null, source: it.source, sourceUrl: it.sourceUrl,
     decision: decisionOf_(it)
   };

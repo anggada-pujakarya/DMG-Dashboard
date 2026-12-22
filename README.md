@@ -35,6 +35,7 @@ Android app (this repo)  →  caches the latest data, works offline, self-update
   `Published` / `Adapted` / `Rejected` (or `Dipublikasi` / `Disesuaikan` / `Ditolak`). Blank or anything else = Pending.
   Also read as Published: `Disetujui` and `Sudah Tayang` in Dedy's sheets, and `Completed / Validated` in Anya's sheets.
   Paste the post link(s) in **Hasil Pertimbangan / Link Tayang** (or **Strategic Rationale** in Anya's sheets): they become "View post" buttons, and the published month is looked up in the trackers.
+  Links in any other column (**Reference Link**, angle, production notes...) show as **References** on the idea card, whatever its status. They must be pasted as full `https://` links; a picture placed inside a cell can't be read.
 - **Changing idea status from the app**: on the Ideas tab pick a status (and optionally paste the post link) on any number of ideas, then tap **Save to sheets**. The engine writes it into every sheet that lists that idea, in that sheet's language (Dipublikasi/Disesuaikan/Ditolak/Diusulkan or Published/Adapted/Rejected/Pending), creating the Status column if missing. The Google account that owns the Apps Script needs **edit** access to the Content Ideas files.
 - **Organic vs Paid Boost**: posts with `METRIC STATUS` = `PAID BOOST` are counted separately everywhere (views, engagement, average ER, overall ER), next to the holistic total.
 - The **Ideation Pool** is skipped on purpose, because it duplicates the Campaign Trackers.

@@ -705,6 +705,12 @@ function decisionSummary(ideas) {
     ideaBars(ideas, DECISIONS.concat(["PENDING"]), savedDecision, DEC_COLORS, Fmt.decision) +
     note(tr("Keputusan Anda langsung tercatat di sheet Content Ideas (kolom \"Keputusan Klien\") setelah menekan Kirim. Keputusan ini terpisah dari status tayang di atas.", "Your decision is written to the Content Ideas sheet (\"Client Decision\" column) once you press Send. It is separate from the publishing status above.")));
 }
+function refLabel(r) {
+  if (r.platform) return Fmt.platform(r.platform);
+  if (r.kind === "IMAGE") return tr("Gambar", "Image");
+  if (r.kind === "VIDEO") return "Video";
+  return r.host || "Link";
+}
 function ideaCard(i) {
   const k = cls(i.creator), d = decisionOf(i), ed = S.edits[i.id];
   let h = `<div class="flow">${pill(Fmt.creatorShort(i.creator), "p-contS")}${pill(Fmt.decision(savedDecision(i)), "dc-" + savedDecision(i))}${pill(tr("Eksekusi: ", "Execution: ") + Fmt.ideaStatus(i.status), "st-" + (i.status || "PENDING"))}${i.format ? pill(i.format, "p-track") : ""}</div>`;
@@ -715,6 +721,8 @@ function ideaCard(i) {
   const n = bi(i.note);
   if (n) h += `<div class="body-s">${esc(n)}</div>`;
   if ((i.links || []).length) h += `<div class="flow">${i.links.map(l => `<a class="linkbtn" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(Fmt.platform(l.platform))} ↗</a>`).join(" ")}</div>`;
+  const refs = (i.refs || []).filter(r => /^https?:\/\//i.test(r.url));
+  if (refs.length) h += `<div class="flow refs"><span class="label-m c2">${tr("Referensi:", "References:")}</span>${refs.map(r => `<a class="linkbtn" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(refLabel(r))} ↗</a>`).join("")}</div>`;
   // decision
   let dec = `<div class="row"><span class="label-l grow">${tr("Keputusan Anda", "Your decision")}</span>${ed ? pill(tr("Belum dikirim", "Not sent yet"), "st-ADAPTED") : ""}</div>`;
   dec += `<div class="seg" role="group" aria-label="${tr("Keputusan", "Decision")}">${DECISIONS.map(s => `<button class="dc-${s}" data-act="decide" data-id="${esc(i.id)}" data-v="${s}" aria-pressed="${d === s}">${esc(Fmt.decision(s))}</button>`).join("")}</div>`;

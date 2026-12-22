@@ -224,6 +224,22 @@ private fun IdeaCard(idea: Idea, edit: IdeaChange?, onStatus: (String) -> Unit, 
                 }
             }
         }
+        if (idea.refs.isNotEmpty()) {
+            Column {
+                Text(tr("Referensi:", "References:"), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    idea.refs.forEach { r ->
+                        val label = when {
+                            r.platform != null -> Fmt.platform(r.platform)
+                            r.kind == "IMAGE" -> tr("Gambar", "Image")
+                            r.kind == "VIDEO" -> "Video"
+                            else -> r.host ?: "Link"
+                        }
+                        TextButton(onClick = { Links.openUrl(ctx, r.url) }) { Text("$label ↗", color = pal.strong) }
+                    }
+                }
+            }
+        }
         idea.sourceUrl?.let { url ->
             TextButton(onClick = { Links.openSheet(ctx, url) }, contentPadding = PaddingValues(0.dp)) {
                 Text(tr("Sumber: ", "Source: ") + (idea.source ?: "Sheet") + " ↗", style = MaterialTheme.typography.labelSmall, color = Neutral.TextMuted, modifier = Modifier.width(320.dp))
