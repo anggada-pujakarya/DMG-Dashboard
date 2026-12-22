@@ -22,7 +22,7 @@ const S = {
   selectedYm: null,
   cmpA: null, cmpB: null, cmpCreator: "DEDY",
   edits: LS.get("edits", {}),      // ideaId -> { decision, note }
-  idF: { creator: "ALL", status: "ALL", month: "ALL", limit: 40 },
+  idF: { creator: "ALL", status: "ALL", decision: "ALL", month: "ALL", limit: 40 },
   postF: {}, rankP: {},
   loading: { index: false, month: false, ideas: false, log: false, cmp: false },
   refreshing: false, polling: false, saving: false, connecting: false,
@@ -94,6 +94,9 @@ const TYPE_ORDER = ["LONG_VIDEO", "SHORT_VIDEO", "CAROUSEL", "PHOTO", "LIVE", "S
 const OWN = ["YT", "IG", "TT"];
 const CREATORS = ["DEDY", "ANYA"];
 const DECISIONS = ["APPROVED", "ADJUSTED", "ON_HOLD", "REJECTED"];
+// the team's execution status: same order and colours as the Android app
+const STATUSES = ["PUBLISHED", "ADAPTED", "REJECTED", "PENDING"];
+const STATUS_COLORS = { PUBLISHED: "#166534", ADAPTED: "#92400E", REJECTED: "#9F1239", PENDING: "#CBD5E1" };
 const DEC_COLORS = { APPROVED: "#166534", ADJUSTED: "#D97706", ON_HOLD: "#0369A1", REJECTED: "#9F1239", PENDING: "#CBD5E1" };
 const cls = k => (k === "ANYA" ? "anya" : "dedy");
 const handles = k => (k === "ANYA" ? "@malaika_gallery · @malaikagallery · @malaika_gallery" : "@dedy_irvan · @dedyirvan · @dedy.irvan");
@@ -652,6 +655,7 @@ function compareScreen() {
 const ideaById = id => ((S.ideas && S.ideas.ideas) || []).find(i => i.id === id);
 const decisionOf = i => (S.edits[i.id] ? S.edits[i.id].decision : (i.decision && i.decision.status)) || "PENDING";
 const savedDecision = i => (i.decision && i.decision.status) || "PENDING";
+const statusOf = i => (STATUSES.includes(i.status) ? i.status : "PENDING");
 function ideasScreen() {
   const ideas = (S.ideas && S.ideas.ideas) || [];
   const f = S.idF;
@@ -659,15 +663,18 @@ function ideasScreen() {
   if (!months.includes(f.month)) f.month = "ALL";
   const base = ideas.filter(i => (f.creator === "ALL" || i.creator === f.creator) && (f.month === "ALL" || i.proposedYm === f.month));
   const order = ["PENDING"].concat(DECISIONS);
-  const list = base.filter(i => f.status === "ALL" || savedDecision(i) === f.status)
+  const list = base.filter(i => (f.status === "ALL" || statusOf(i) === f.status) && (f.decision === "ALL" || savedDecision(i) === f.decision))
     .sort((a, b) => (b.proposedYm || "").localeCompare(a.proposedYm || "") || order.indexOf(savedDecision(a)) - order.indexOf(savedDecision(b)) || (a.creator || "").localeCompare(b.creator || ""));
   const pal = f.creator === "ANYA" ? "anya" : "dedy";
   let filter = sectTitle(tr("Filter", "Filter"), tr(`${Math.min(list.length, f.limit)} dari ${list.length} ide ditampilkan · total ${ideas.length}`, `Showing ${Math.min(list.length, f.limit)} of ${list.length} ideas · ${ideas.length} in total`));
   filter += `<div class="${pal}" style="display:flex;flex-direction:column;gap:8px">${chips("idc", [["ALL", tr("Semua kreator", "All creators")], ["DEDY", "Dedy Irvan"], ["ANYA", "Anya"]], f.creator)}
-    ${chips("ids", [["ALL", tr("Semua keputusan", "All decisions")]].concat(order.map(s => [s, Fmt.decision(s)])), f.status)}</div>`;
+    <span class="label-l c2">${tr("Status tayang", "Publishing status")}</span>
+    ${chips("ids", [["ALL", tr("Semua status", "All statuses")]].concat(STATUSES.map(s => [s, Fmt.ideaStatus(s)])), f.status)}
+    <span class="label-l c2">${tr("Keputusan klien", "Client decision")}</span>
+    ${chips("idd", [["ALL", tr("Semua keputusan", "All decisions")]].concat(order.map(s => [s, Fmt.decision(s)])), f.decision)}</div>`;
   filter += `<div class="row"><span class="label-l c2">${tr("Bulan usulan: ", "Proposed month: ")}</span>${dropdown("idm", f.month, months.map(m => [m, m === "ALL" ? tr("Semua bulan", "All months") : Fmt.ym(m)]), tr("Bulan usulan", "Proposed month"))}</div>`;
   if (S.loading.ideas) filter += progress();
-  let h = `<div class="span">${card(filter)}</div><div class="span">${ideaSummary(base)}</div>`;
+  let h = `<div class="span">${card(filter)}</div><div class="span">${statusSummary(base)}</div><div class="span">${decisionSummary(base)}</div>`;
   if (!ideas.length && !S.loading.ideas) h += `<div class="span">${card(empty(tr("Belum ada data ide", "No idea data yet"), tr("Engine belum memproses file Content Ideas.", "The engine hasn't processed the Content Ideas files yet.")))}</div>`;
   else if (ideas.length && !list.length) h += `<div class="span">${card(empty(tr("Tidak ada ide", "No ideas"), tr("Tidak ada ide yang cocok dengan filter ini.", "No ideas match these filters.")))}</div>`;
   h += list.slice(0, f.limit).map(ideaCard).join("");
@@ -675,20 +682,28 @@ function ideasScreen() {
   const hdr = header({ title: "Content Ideas", subtitle: tr("Usulan ide untuk Dedy & Anya. Pilih keputusan Anda untuk setiap ide.", "Ideas proposed for Dedy & Anya. Choose your decision for each idea.") });
   return hdr + `<main class="page"><div class="ideas">${h}</div><div style="height:${Object.keys(S.edits).length ? 72 : 0}px"></div></main>`;
 }
-function ideaSummary(ideas) {
-  const order = DECISIONS.concat(["PENDING"]);
-  let h = sectTitle(tr("Keputusan klien", "Client decisions"), tr("Berapa ide yang disetujui, disesuaikan, ditunda, ditolak, atau masih menunggu keputusan", "How many ideas were approved, adjusted, put on hold, rejected, or still await a decision"));
+/** One bar per creator, split by valueOf(idea). */
+function ideaBars(ideas, order, valueOf, colors, label) {
+  let h = "";
   CREATORS.forEach(k => {
     const mine = ideas.filter(i => i.creator === k);
     if (!mine.length) return;
-    const n = Object.fromEntries(order.map(s => [s, mine.filter(i => savedDecision(i) === s).length]));
+    const n = Object.fromEntries(order.map(s => [s, mine.filter(i => valueOf(i) === s).length]));
     h += `<div class="${cls(k)}" style="display:flex;flex-direction:column;gap:6px"><div class="row"><span class="label-l on grow">${esc(Fmt.creator(k))}</span><span class="label-m c2">${mine.length} ${tr("ide", "ideas")}</span></div>
-      ${stack(order.map(s => ({ v: n[s], c: DEC_COLORS[s], t: Fmt.decision(s) })), true)}
-      <div class="body-s c2">${esc(order.map(s => `${Fmt.decision(s)} ${n[s]}`).join(" · "))}</div></div>`;
+      ${stack(order.map(s => ({ v: n[s], c: colors[s], t: label(s) })), true)}
+      <div class="body-s c2">${esc(order.map(s => `${label(s)} ${n[s]}`).join(" · "))}</div></div>`;
   });
-  h += legend(order.map(s => [Fmt.decision(s), DEC_COLORS[s]]));
-  h += note(tr("Keputusan Anda langsung tercatat di sheet Content Ideas (kolom \"Keputusan Klien\") setelah menekan Kirim. Status eksekusi (Sudah Dipublikasi, dsb.) tetap diisi oleh tim PUJAKARYA.", "Your decision is written to the Content Ideas sheet (\"Client Decision\" column) once you press Send. The execution status (Published, etc.) is still filled in by the PUJAKARYA team."));
-  return card(h);
+  return h + legend(order.map(s => [label(s), colors[s]]));
+}
+function statusSummary(ideas) {
+  return card(sectTitle(tr("Konversi ide", "Idea conversion"), tr("Berapa ide yang dipublikasi, disesuaikan, ditolak, atau belum dieksekusi", "How many ideas were published, adapted, rejected or not executed yet")) +
+    ideaBars(ideas, STATUSES, statusOf, STATUS_COLORS, Fmt.ideaStatus) +
+    note(tr("Diisi oleh tim PUJAKARYA lewat kolom Status di sheet Content Ideas.", "Filled in by the PUJAKARYA team in the Status column of the Content Ideas sheets.")));
+}
+function decisionSummary(ideas) {
+  return card(sectTitle(tr("Keputusan klien", "Client decisions"), tr("Berapa ide yang disetujui, disesuaikan, ditunda, ditolak, atau masih menunggu keputusan", "How many ideas were approved, adjusted, put on hold, rejected, or still await a decision")) +
+    ideaBars(ideas, DECISIONS.concat(["PENDING"]), savedDecision, DEC_COLORS, Fmt.decision) +
+    note(tr("Keputusan Anda langsung tercatat di sheet Content Ideas (kolom \"Keputusan Klien\") setelah menekan Kirim. Keputusan ini terpisah dari status tayang di atas.", "Your decision is written to the Content Ideas sheet (\"Client Decision\" column) once you press Send. It is separate from the publishing status above.")));
 }
 function ideaCard(i) {
   const k = cls(i.creator), d = decisionOf(i), ed = S.edits[i.id];
@@ -835,6 +850,7 @@ document.addEventListener("click", e => {
     case "cmpc": S.cmpCreator = v; render(); break;
     case "idc": S.idF.creator = v; S.idF.limit = 40; render(); break;
     case "ids": S.idF.status = v; S.idF.limit = 40; render(); break;
+    case "idd": S.idF.decision = v; S.idF.limit = 40; render(); break;
     case "idmore": S.idF.limit += 40; render(); break;
     case "decide": {
       setEdit(b.dataset.id, { decision: v === "PENDING" ? null : v });

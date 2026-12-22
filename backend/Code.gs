@@ -16,7 +16,7 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.3.0';
+var ENGINE_VERSION = '1.3.1';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -657,6 +657,7 @@ function mapIdeaHeader_(row) {
     else if (/ANGLE|HOOK/.test(n)) set('angle', i);
     else if (/^STATUS$/.test(n)) set('status', i);
     else if (/HASIL|EVALUATION|LINK TAYANG|RESULT/.test(n)) set('hasil', i);
+    else if (/RATIONALE/.test(n)) set('rationale', i);
     else if (/CATATAN|NOTES/.test(n)) set('notes', i);
   }
   return idx;
@@ -681,8 +682,18 @@ function classifyDecision_(s) {
   return null;
 }
 
+/**
+ * Status words that mean "Published" for one creator's team only:
+ *  - Dedy: "Disetujui" (his team marks an idea approved once it is live). "Sudah Tayang" is already understood for everyone.
+ *  - Anya: "Completed / Validated", whatever the text next to it says.
+ * The client's own "Disetujui" decision is a separate column, see classifyDecision_.
+ */
+var CREATOR_PUBLISHED_ = { DEDY: /^disetujui\b/i, ANYA: /^completed\b/i };
+
 /** The Status column decides; older rows that only explain the outcome in "Hasil Pertimbangan" are still understood. */
-function classifySheetStatus_(status, hasil) {
+function classifySheetStatus_(status, hasil, creator) {
+  var own = CREATOR_PUBLISHED_[creator];
+  if (own && own.test(String(status || '').trim())) return 'PUBLISHED';
   var byStatus = classifyText_(status);
   if (byStatus !== 'PENDING') {
     if (byStatus === 'PUBLISHED' && /tervalidasi|validated/i.test(String(status)) && classifyText_(hasil) === 'ADAPTED') return 'ADAPTED';
@@ -722,6 +733,8 @@ function parseIdeaValues_(values, creator, ym, source) {
     if (!title || title.length < 4) continue;
     var status = clean_(cell_(row, header.idx.status));
     var hasil = clean_(cell_(row, header.idx.hasil));
+    // Anya's sheets keep the post links in "Strategic Rationale". Only its links are used, never its wording.
+    var linkText = [hasil, clean_(cell_(row, header.idx.rationale)), clean_(cell_(row, header.idx.notes))].join(' ');
     out.push({
       creator: creator,
       proposedYm: ym,
@@ -731,8 +744,8 @@ function parseIdeaValues_(values, creator, ym, source) {
       angle: clean_(cell_(row, header.idx.angle)).slice(0, 400) || null,
       sheetStatus: status || null,
       sheetResult: hasil.slice(0, 500) || null,
-      sheetLinks: extractUrls_(hasil + ' ' + clean_(cell_(row, header.idx.notes))),
-      sheetClass: classifySheetStatus_(status, hasil),
+      sheetLinks: extractUrls_(linkText),
+      sheetClass: classifySheetStatus_(status, hasil, creator),
       decision: classifyDecision_(cell_(row, header.idx.decision)),
       decisionNote: clean_(cell_(row, header.idx.decisionNote)).slice(0, 500) || null,
       decidedAt: clean_(cell_(row, header.idx.decidedAt)) || null,
