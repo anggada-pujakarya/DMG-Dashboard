@@ -258,6 +258,33 @@ test('sheet status classification (never auto-reject)', () => {
   assert.strictEqual(ctx.normUrl_('https://www.YouTube.com/shorts/x?si=9'), 'youtube.com/shorts/x');
 });
 
+test('creator-specific Published words: Dedy "Disetujui", Anya "Completed / Validated"', () => {
+  const c = ctx.classifySheetStatus_;
+  assert.strictEqual(c('Disetujui', 'https://youtu.be/x', 'DEDY'), 'PUBLISHED');
+  assert.strictEqual(c('Disetujui', '', 'DEDY'), 'PUBLISHED');
+  assert.strictEqual(c('Sudah Tayang', '', 'DEDY'), 'PUBLISHED');
+  assert.strictEqual(c('Diusulkan', 'Tervalidasi (Akurat Sesuai)', 'DEDY'), 'PENDING');
+  assert.strictEqual(c('Belum disetujui', '', 'DEDY'), 'PENDING');
+  assert.strictEqual(c('Disetujui', '', 'ANYA'), 'PENDING', 'only Dedy uses this word for Published');
+  assert.strictEqual(c('Completed / Validated', '', 'ANYA'), 'PUBLISHED');
+  assert.strictEqual(c('Completed / Validated', '[Eval: Slightly Adjusted — Adapted into ...]', 'ANYA'), 'PUBLISHED');
+  assert.strictEqual(c('Scheduled (Dec 2026)', '', 'ANYA'), 'PENDING');
+  assert.strictEqual(c('Proposed', '', 'ANYA'), 'PENDING');
+  assert.strictEqual(ctx.classifyDecision_('Disetujui'), 'APPROVED', 'the client decision keeps its own meaning');
+});
+
+test('post links in Anya\'s "Strategic Rationale" are picked up, its text and Reference Link are not', () => {
+  const rows = ctx.parseIdeaValues_([
+    ['No.', 'Rubric / Series', 'Title / Working Title', 'Format', 'Reference Link', 'Angle / Hook', 'Production Notes', 'Status', 'Strategic Rationale'],
+    ['1', 'Anatomy', 'Torso Twist Hack', 'Shorts / Reel', 'https://www.youtube.com/watch?v=ref', 'angle', 'notes', 'Completed / Validated', 'Instagram: https://www.instagram.com/reel/A/?x=1 \nTikTok: https://vt.tiktok.com/B/'],
+    ['2', 'Anatomy', 'Road to Comifuro', 'Shorts / Reel', '-', 'angle', 'notes', 'Completed / Validated', 'Builds the arc. [Eval: Slightly Adjusted — ...]'],
+  ], 'ANYA', '202610', { name: 'Oct', url: 'o' });
+  assert.deepStrictEqual(Array.from(rows, r => r.sheetClass), ['PUBLISHED', 'PUBLISHED']);
+  assert.deepStrictEqual(Array.from(rows[0].sheetLinks), ['https://www.instagram.com/reel/A/?x=1', 'https://vt.tiktok.com/B/']);
+  assert.strictEqual(rows[0].sheetResult, null);
+  assert.strictEqual(rows[1].sheetLinks.length, 0);
+});
+
 test('idea parse + dedupe keeps earliest month and executed status', () => {
   const hdr = ['No.', 'Rubrik / Series', 'Judul / Working Title', 'Format', 'Basis / Turunan', 'Angle / Hook', 'Catatan Produksi', 'Status', 'Hasil Pertimbangan'];
   const oct = [hdr, ['1', 'Bedah Masalah', '15 Catatan Kritis iPhone 18 Pro', 'Long-form', 'x', 'angle', 'notes', 'Tervalidasi', 'Tervalidasi (Akurat Sesuai): Dieksekusi 19 Okt']];
