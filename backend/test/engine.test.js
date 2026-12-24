@@ -307,6 +307,26 @@ test('reference links are sent for every status, apart from the post links', () 
   assert.deepStrictEqual(Array.from(ctx.dedupeIdeas_([rows[1], copy])[0].refLinks), ['https://www.instagram.com/harrison.how/', 'https://youtu.be/ref']);
 });
 
+test('ideas: reference links without https, and post links under a blank header', () => {
+  const rows = ctx.parseIdeaValues_([
+    ['Title', 'Reference Link', 'Production Notes', 'Status', 'Strategic Rationale', ''],
+    ['Brush texture', 'domestika.org/en/blog/14410-5', 'Use Procreate 5.4.15 or site.com/x', 'Proposed', '', ''],
+    ['Two links', 'youtu.be/RgeA0r292Gw, www.behance.net/a+b', '', 'Proposed', '', ''],
+    ['No link', 'Originally posted as an Instagram Story on Dec 21, 2026', '', 'Proposed', '', ''],
+    ['Pose tools', 'https://community.wacom.com/poses/', '', 'Completed / Validated', '', 'Instagram (13 Sep 2026): https://www.instagram.com/reel/A/ \nTikTok: https://vt.tiktok.com/B/'],
+    ['Not live yet', '-', '', 'Proposed', '', 'https://vt.tiktok.com/C/'],
+  ], 'ANYA', '202701', { name: 'f', url: 'u' });
+  const refs = i => Array.from(rows[i].refLinks);
+  assert.deepStrictEqual(refs(0), ['https://domestika.org/en/blog/14410-5'], 'only the reference column is read loosely');
+  assert.deepStrictEqual(refs(1), ['https://youtu.be/RgeA0r292Gw', 'https://www.behance.net/a+b']);
+  assert.deepStrictEqual(refs(2), []);
+  assert.deepStrictEqual(refs(3), ['https://community.wacom.com/poses/']);
+  assert.deepStrictEqual(refs(4), ['https://vt.tiktok.com/C/']);
+  const out = ctx.resolveSheetIdea_(rows[3], {});
+  assert.deepStrictEqual(Array.from(out.links, l => l.platform), ['IG', 'TT']);
+  assert.deepStrictEqual(Array.from(out.refs, r => r.host), ['community.wacom.com']);
+});
+
 test('ideas: same month merges with the executed status, a repeat in a later month counts there too', () => {
   const hdr = ['No.', 'Rubrik / Series', 'Judul / Working Title', 'Format', 'Basis / Turunan', 'Angle / Hook', 'Catatan Produksi', 'Status', 'Hasil Pertimbangan'];
   const oct = [hdr, ['1', 'Bedah Masalah', '15 Catatan Kritis iPhone 18 Pro', 'Long-form', 'x', 'angle', 'notes', 'Tervalidasi', 'Tervalidasi (Akurat Sesuai): Dieksekusi 19 Okt']];

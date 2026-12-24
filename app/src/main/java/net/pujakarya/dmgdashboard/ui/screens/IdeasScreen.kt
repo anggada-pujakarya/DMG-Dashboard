@@ -2,6 +2,8 @@
 
 package net.pujakarya.dmgdashboard.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,21 +12,20 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.background
-import net.pujakarya.dmgdashboard.data.IdeaChange
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,12 +36,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import net.pujakarya.dmgdashboard.AppViewModel
 import net.pujakarya.dmgdashboard.UiState
 import net.pujakarya.dmgdashboard.data.Creators
 import net.pujakarya.dmgdashboard.data.Idea
+import net.pujakarya.dmgdashboard.data.IdeaChange
 import net.pujakarya.dmgdashboard.ui.Fmt
 import net.pujakarya.dmgdashboard.ui.Links
 import net.pujakarya.dmgdashboard.ui.LocalLang
@@ -218,31 +221,41 @@ private fun IdeaCard(idea: Idea, edit: IdeaChange?, onStatus: (String) -> Unit, 
             )
         }
         if (idea.links.isNotEmpty()) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                idea.links.forEach { l ->
-                    TextButton(onClick = { Links.openUrl(ctx, l.url) }) { Text(Fmt.platform(l.platform) + " ↗", color = pal.strong) }
-                }
-            }
+            LinkBox(tr("Link tayang", "Published link"), StatusColors.PublishedFg, StatusColors.PublishedBg, StatusColors.PublishedBg, pal.strong, idea.links.map { Fmt.platform(it.platform) to it.url })
         }
         if (idea.refs.isNotEmpty()) {
-            Column {
-                Text(tr("Referensi:", "References:"), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    idea.refs.forEach { r ->
-                        val label = when {
-                            r.platform != null -> Fmt.platform(r.platform)
-                            r.kind == "IMAGE" -> tr("Gambar", "Image")
-                            r.kind == "VIDEO" -> "Video"
-                            else -> r.host ?: "Link"
-                        }
-                        TextButton(onClick = { Links.openUrl(ctx, r.url) }) { Text("$label ↗", color = pal.strong) }
+            val image = tr("Gambar", "Image")
+            LinkBox(
+                tr("Link referensi", "Reference link"), Neutral.TextSecondary, Color.White, Neutral.Border, pal.strong,
+                idea.refs.map { r ->
+                    val label = when {
+                        r.platform != null -> Fmt.platform(r.platform)
+                        r.kind == "IMAGE" -> image
+                        r.kind == "VIDEO" -> "Video"
+                        else -> r.host ?: "Link"
                     }
-                }
-            }
+                    label to r.url
+                },
+            )
         }
         idea.sourceUrl?.let { url ->
             TextButton(onClick = { Links.openSheet(ctx, url) }, contentPadding = PaddingValues(0.dp)) {
                 Text(tr("Sumber: ", "Source: ") + (idea.source ?: "Sheet") + " ↗", style = MaterialTheme.typography.labelSmall, color = Neutral.TextMuted, modifier = Modifier.width(320.dp))
+            }
+        }
+    }
+}
+
+/** Published and reference links each get their own titled box, so they can't be mistaken for one another. */
+@Composable
+private fun LinkBox(title: String, titleColor: Color, bg: Color, border: Color, linkColor: Color, items: List<Pair<String, String>>) {
+    val ctx = LocalContext.current
+    val shape = RoundedCornerShape(12.dp)
+    Column(Modifier.fillMaxWidth().background(bg, shape).border(1.dp, border, shape).padding(start = 12.dp, end = 12.dp, top = 10.dp)) {
+        Text(title, style = MaterialTheme.typography.labelMedium, color = titleColor)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            items.forEach { (label, url) ->
+                TextButton(onClick = { Links.openUrl(ctx, url) }, contentPadding = PaddingValues(0.dp)) { Text("$label ↗", color = linkColor) }
             }
         }
     }
