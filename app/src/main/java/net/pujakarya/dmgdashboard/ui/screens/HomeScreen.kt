@@ -2,7 +2,6 @@
 
 package net.pujakarya.dmgdashboard.ui.screens
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -30,7 +28,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -50,17 +47,18 @@ import net.pujakarya.dmgdashboard.ui.components.DropdownPill
 import net.pujakarya.dmgdashboard.ui.components.EmptyState
 import net.pujakarya.dmgdashboard.ui.components.ErPaidColor
 import net.pujakarya.dmgdashboard.ui.components.ErRow
+import net.pujakarya.dmgdashboard.ui.components.FitText
 import net.pujakarya.dmgdashboard.ui.components.KpiFlow
 import net.pujakarya.dmgdashboard.ui.components.LegendRow
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
 import net.pujakarya.dmgdashboard.ui.components.OrganicPaidTable
-import net.pujakarya.dmgdashboard.ui.components.Pill
 import net.pujakarya.dmgdashboard.ui.components.ScreenHeader
 import net.pujakarya.dmgdashboard.ui.components.SectionCard
 import net.pujakarya.dmgdashboard.ui.components.SectionTitle
 import net.pujakarya.dmgdashboard.ui.components.Segment
 import net.pujakarya.dmgdashboard.ui.components.StackedBar
 import net.pujakarya.dmgdashboard.ui.components.TwoPane
+import net.pujakarya.dmgdashboard.ui.components.tapArea
 import net.pujakarya.dmgdashboard.ui.text
 import net.pujakarya.dmgdashboard.ui.theme.Neutral
 import net.pujakarya.dmgdashboard.ui.theme.StatusColors
@@ -82,17 +80,18 @@ fun HomeScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
             lang = lang,
             onLang = vm::setLang,
             below = {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (months.isNotEmpty()) {
-                        DropdownPill(
-                            label = Fmt.ym(selected?.ym ?: state.selectedYm, lang),
-                            options = months,
-                            optionLabel = { m -> Fmt.ym(m.ym, lang) + if (m.ym == state.index?.currentYm) currentSuffix else "" },
-                            onSelect = { vm.selectMonth(it.ym) },
-                        )
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (months.isNotEmpty()) {
+                            DropdownPill(
+                                label = Fmt.ym(selected?.ym ?: state.selectedYm, lang),
+                                options = months,
+                                optionLabel = { m -> Fmt.ym(m.ym, lang) + if (m.ym == state.index?.currentYm) currentSuffix else "" },
+                                onSelect = { vm.selectMonth(it.ym) },
+                            )
+                        }
+                        if (state.monthLoading || state.indexLoading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     }
-                    if (state.monthLoading || state.indexLoading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.weight(1f))
                     UpdateControls(state, vm)
                 }
             },
@@ -237,7 +236,7 @@ private fun KeySummaryCard(month: MonthData, onPaid: () -> Unit) {
             Text(
                 "Paid Boost: ${Fmt.compact(paid.views, lang)} views · ER ${Fmt.pct(paid.avgEr, lang)} ›",
                 style = MaterialTheme.typography.labelMedium, color = ErPaidColor,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onPaid).padding(vertical = 4.dp),
+                modifier = Modifier.tapArea(onClick = onPaid),
             )
         }
         if (t.pending > 0) {
@@ -282,7 +281,7 @@ private fun CreatorCard(month: MonthData, key: String, onPaid: () -> Unit, onCli
             }
             Text(tr("Detail ›", "Details ›"), style = MaterialTheme.typography.labelLarge, color = pal.strong, fontWeight = FontWeight.SemiBold)
         }
-        c.summary.text(lang)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = pal.onContainer, maxLines = 5) }
+        c.summary.text(lang)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = pal.onContainer) }
         KpiFlow(
             listOf(
                 Triple("Views", Fmt.compact(m.views, lang), null),
@@ -342,11 +341,11 @@ private fun ContentCountsCard(index: IndexResponse, onOpen: () -> Unit) {
 @Composable
 private fun CountRow(label: String, values: List<String>, header: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = Neutral.TextSecondary, modifier = Modifier.weight(1.6f))
+        FitText(label, style = MaterialTheme.typography.bodyMedium, color = Neutral.TextSecondary, modifier = Modifier.weight(1.6f))
         values.forEachIndexed { i, v ->
-            Text(
+            FitText(
                 v, style = if (header) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium,
-                color = if (header) Neutral.TextSecondary else Neutral.Text, textAlign = TextAlign.End, maxLines = 1,
+                color = if (header) Neutral.TextSecondary else Neutral.Text, textAlign = TextAlign.End,
                 fontWeight = if (i == values.lastIndex) FontWeight.SemiBold else null, modifier = Modifier.weight(1f),
             )
         }

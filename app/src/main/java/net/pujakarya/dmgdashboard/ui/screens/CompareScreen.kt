@@ -1,9 +1,13 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package net.pujakarya.dmgdashboard.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,8 +29,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import net.pujakarya.dmgdashboard.AppViewModel
 import net.pujakarya.dmgdashboard.UiState
 import net.pujakarya.dmgdashboard.data.CreatorBlock
@@ -39,6 +43,7 @@ import net.pujakarya.dmgdashboard.ui.Lang
 import net.pujakarya.dmgdashboard.ui.LocalLang
 import net.pujakarya.dmgdashboard.ui.components.DropdownPill
 import net.pujakarya.dmgdashboard.ui.components.EmptyState
+import net.pujakarya.dmgdashboard.ui.components.FitText
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
 import net.pujakarya.dmgdashboard.ui.components.ScreenHeader
 import net.pujakarya.dmgdashboard.ui.components.SectionCard
@@ -50,7 +55,6 @@ import net.pujakarya.dmgdashboard.ui.theme.Numeric
 import net.pujakarya.dmgdashboard.ui.theme.StatusColors
 import net.pujakarya.dmgdashboard.ui.theme.paletteFor
 import net.pujakarya.dmgdashboard.ui.tr
-import kotlin.math.abs
 
 private enum class Kind { COUNT, NUM, PCT }
 
@@ -75,9 +79,9 @@ fun CompareScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
             lang = lang,
             onLang = vm::setLang,
             below = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DropdownPill(Fmt.ym(a, lang, short = true), months, { Fmt.ym(it.ym, lang) }, { vm.setCompare(it.ym, b) })
-                    Text("vs", style = MaterialTheme.typography.labelLarge, color = Neutral.TextSecondary)
+                    Text("vs", modifier = Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelLarge, color = Neutral.TextSecondary)
                     DropdownPill(Fmt.ym(b, lang, short = true), months, { Fmt.ym(it.ym, lang) }, { vm.setCompare(a, it.ym) })
                 }
             },
@@ -186,10 +190,10 @@ private fun ChannelCompareCard(platform: String, ca: CreatorBlock, cb: CreatorBl
         SectionTitle(if (platform == TOTAL) tr("Semua kanal", "All channels") else Fmt.platform(platform), color = pal.onContainer)
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, Neutral.Border, RoundedCornerShape(12.dp))) {
             Row(Modifier.fillMaxWidth().background(Neutral.Track).padding(horizontal = 10.dp, vertical = 8.dp)) {
-                Text("", Modifier.weight(1.5f))
-                Text(Fmt.ym(ma.ym, lang, short = true), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, textAlign = TextAlign.End, maxLines = 1)
-                Text(Fmt.ym(mb.ym, lang, short = true), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, textAlign = TextAlign.End, maxLines = 1)
-                Text("Δ", Modifier.weight(0.9f), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, textAlign = TextAlign.End)
+                FitText("", Modifier.weight(1.5f), style = MaterialTheme.typography.labelMedium)
+                FitText(Fmt.ym(ma.ym, lang, short = true), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, textAlign = TextAlign.End)
+                FitText(Fmt.ym(mb.ym, lang, short = true), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, textAlign = TextAlign.End)
+                FitText("Δ", Modifier.weight(0.9f), style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, textAlign = TextAlign.End)
             }
             rows.forEach { r -> CompareRowView(r, lang) }
         }
@@ -199,7 +203,7 @@ private fun ChannelCompareCard(platform: String, ca: CreatorBlock, cb: CreatorBl
 @Composable
 private fun CompareRowView(r: CRow, lang: Lang) {
     if (r.header) {
-        Text(
+        FitText(
             r.label, style = MaterialTheme.typography.labelLarge, color = Neutral.Text, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.fillMaxWidth().background(Neutral.Canvas).padding(horizontal = 10.dp, vertical = 6.dp),
         )
@@ -212,13 +216,13 @@ private fun CompareRowView(r: CRow, lang: Lang) {
     }
     val (deltaText, deltaColor) = delta(r, lang)
     Row(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 10.dp, vertical = 5.dp)) {
-        Text(
+        FitText(
             (if (r.sub) "   " else "") + r.label, Modifier.weight(1.5f), style = MaterialTheme.typography.bodySmall,
-            color = if (r.sub) Neutral.TextSecondary else Neutral.Text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = if (r.sub) Neutral.TextSecondary else Neutral.Text,
         )
-        Text(fmt(r.a), Modifier.weight(1f), style = Numeric.merge(MaterialTheme.typography.bodySmall), color = Neutral.Text, textAlign = TextAlign.End, maxLines = 1)
-        Text(fmt(r.b), Modifier.weight(1f), style = Numeric.merge(MaterialTheme.typography.bodySmall), color = Neutral.Text, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End, maxLines = 1)
-        Text(deltaText, Modifier.weight(0.9f), style = Numeric.merge(MaterialTheme.typography.labelSmall), color = deltaColor, textAlign = TextAlign.End, maxLines = 1)
+        FitText(fmt(r.a), Modifier.weight(1f), style = Numeric.merge(MaterialTheme.typography.bodySmall), color = Neutral.Text, textAlign = TextAlign.End)
+        FitText(fmt(r.b), Modifier.weight(1f), style = Numeric.merge(MaterialTheme.typography.bodySmall), color = Neutral.Text, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End)
+        FitText(deltaText, Modifier.weight(0.9f), style = Numeric.merge(MaterialTheme.typography.labelSmall), color = deltaColor, textAlign = TextAlign.End)
     }
 }
 

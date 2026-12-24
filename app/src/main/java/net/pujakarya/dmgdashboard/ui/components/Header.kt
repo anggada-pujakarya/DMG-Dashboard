@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.pujakarya.dmgdashboard.ui.Lang
 import net.pujakarya.dmgdashboard.ui.theme.Neutral
@@ -48,8 +47,8 @@ fun ScreenHeader(
                 }
             }
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.headlineSmall, color = titleColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = MaterialTheme.typography.headlineSmall, color = titleColor)
+                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary)
             }
             LangToggle(lang, onLang)
         }

@@ -29,10 +29,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import net.pujakarya.dmgdashboard.AppViewModel
 import net.pujakarya.dmgdashboard.Tab
 import net.pujakarya.dmgdashboard.UiState
+import net.pujakarya.dmgdashboard.ui.components.FitText
 import net.pujakarya.dmgdashboard.ui.screens.CompareScreen
 import net.pujakarya.dmgdashboard.ui.screens.CreatorScreen
 import net.pujakarya.dmgdashboard.ui.screens.HomeScreen
@@ -78,7 +80,7 @@ fun AppRoot(vm: AppViewModel, state: UiState, expanded: Boolean) {
                             selected = state.tab == item.tab,
                             onClick = { vm.selectTab(item.tab) },
                             icon = { Icon(item.icon, contentDescription = null) },
-                            label = { Text(tr(item.id, item.en)) },
+                            label = { FitText(tr(item.id, item.en), textAlign = TextAlign.Center) },
                         )
                     }
                 }
@@ -98,7 +100,7 @@ fun AppRoot(vm: AppViewModel, state: UiState, expanded: Boolean) {
                             selected = state.tab == item.tab,
                             onClick = { vm.selectTab(item.tab) },
                             icon = { Icon(item.icon, contentDescription = null) },
-                            label = { Text(tr(item.id, item.en)) },
+                            label = { FitText(tr(item.id, item.en), textAlign = TextAlign.Center) },
                         )
                     }
                 }
