@@ -253,6 +253,35 @@ data class IdeaFailure(val id: String? = null, val title: String? = null, val er
 @Serializable
 data class SetIdeasResponse(val ok: Boolean = false, val error: String? = null, val updated: Int = 0, val rows: Int = 0, val failed: List<IdeaFailure> = emptyList())
 
+/** Organic / Paid Boost tag for one post. Carries the post as the user saw it, because ids are sheet rows and rows can move. */
+@Serializable
+data class PostTag(
+    val id: String,
+    val status: String, // ORGANIC | PAID
+    val creator: String? = null,
+    val platform: String? = null,
+    val type: String = "OTHER",
+    val date: String? = null,
+    val link: String? = null,
+    val desc: String = "",
+) {
+    constructor(p: Post, status: String) : this(p.id, status, p.creator, p.platform, p.type, p.date, p.link, p.desc)
+
+    fun matches(p: Post) = id == p.id && creator == p.creator && link == p.link && desc == p.desc
+}
+
+@Serializable
+data class SetPostTagsRequest(val code: String, val action: String, val source: String, val changes: List<PostTag>)
+
+@Serializable
+data class SetPostTagsResponse(
+    val ok: Boolean = false,
+    val error: String? = null,
+    val updated: Int = 0,
+    val months: List<String> = emptyList(),
+    val failed: List<IdeaFailure> = emptyList(),
+)
+
 /* ---- GitHub Releases (in-app updater) ---- */
 
 @Serializable

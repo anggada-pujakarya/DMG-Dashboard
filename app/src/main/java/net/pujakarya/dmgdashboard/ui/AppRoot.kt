@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
@@ -36,6 +37,7 @@ import net.pujakarya.dmgdashboard.ui.screens.CompareScreen
 import net.pujakarya.dmgdashboard.ui.screens.CreatorScreen
 import net.pujakarya.dmgdashboard.ui.screens.HomeScreen
 import net.pujakarya.dmgdashboard.ui.screens.IdeasScreen
+import net.pujakarya.dmgdashboard.ui.screens.PostsScreen
 import net.pujakarya.dmgdashboard.ui.screens.SettingsScreen
 import net.pujakarya.dmgdashboard.ui.screens.SetupScreen
 import net.pujakarya.dmgdashboard.ui.theme.Neutral
@@ -44,6 +46,7 @@ private data class NavItem(val tab: Tab, val icon: ImageVector, val id: String, 
 
 private val NAV = listOf(
     NavItem(Tab.HOME, Icons.Default.Home, "Beranda", "Home"),
+    NavItem(Tab.POSTS, Icons.Default.Search, "Konten", "Posts"),
     NavItem(Tab.COMPARE, Icons.Default.DateRange, "Bandingkan", "Compare"),
     NavItem(Tab.IDEAS, Icons.Default.Star, "Ide Konten", "Ideas"),
     NavItem(Tab.SETTINGS, Icons.Default.Settings, "Pengaturan", "Settings"),
@@ -107,6 +110,7 @@ fun AppRoot(vm: AppViewModel, state: UiState, expanded: Boolean) {
                 when {
                     state.tab == Tab.HOME && detail != null -> CreatorScreen(state, vm, detail, expanded)
                     state.tab == Tab.HOME -> HomeScreen(state, vm, expanded)
+                    state.tab == Tab.POSTS -> PostsScreen(state, vm, expanded)
                     state.tab == Tab.COMPARE -> CompareScreen(state, vm, expanded)
                     state.tab == Tab.IDEAS -> IdeasScreen(state, vm, expanded)
                     else -> SettingsScreen(state, vm, expanded)

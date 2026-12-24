@@ -140,23 +140,29 @@ fun KpiFlow(items: List<Triple<String, String, String?>>, valueColor: Color = Ne
 val ErOrganicColor = Color(0xFF16A34A)  // bright "stock up" green
 val ErPaidColor = Color(0xFF991B1B)     // dark red
 
-/** One row, three equal columns: Average ER | Organic avg ER (green) | Paid Boost avg ER (dark red). Never wraps. */
+/** One row, three equal columns: Average ER | Organic avg ER (green) | Paid Boost avg ER (dark red). Never wraps.
+ * onPaid makes the Paid Boost column open the paid posts. */
 @Composable
-fun ErRow(avgEr: Double?, organicEr: Double?, paidEr: Double?, paidPosts: Int, valueColor: Color = Neutral.Text) {
+fun ErRow(avgEr: Double?, organicEr: Double?, paidEr: Double?, paidPosts: Int, valueColor: Color = Neutral.Text, onPaid: (() -> Unit)? = null) {
     val lang = net.pujakarya.dmgdashboard.ui.LocalLang.current
     @Composable
-    fun cell(mod: Modifier, label: String, value: String, color: Color, hint: String?) {
+    fun cell(mod: Modifier, label: String, value: String, color: Color, hint: String?, hintColor: Color = Neutral.TextMuted) {
         Column(mod, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, maxLines = 2)
             Text(value, style = Numeric.merge(MaterialTheme.typography.titleLarge), color = color, maxLines = 1)
-            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted, maxLines = 1)
+            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = hintColor, maxLines = 1)
         }
     }
+    val open = onPaid?.takeIf { paidPosts > 0 }
     val t = { id: String, en: String -> if (lang == net.pujakarya.dmgdashboard.ui.Lang.EN) en else id }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         cell(Modifier.weight(1f), t("Rata-rata ER", "Average ER"), net.pujakarya.dmgdashboard.ui.Fmt.pct(avgEr, lang), valueColor, t("organik + paid", "organic + paid"))
         cell(Modifier.weight(1f), t("ER Organik", "Organic avg ER"), net.pujakarya.dmgdashboard.ui.Fmt.pct(organicEr, lang), ErOrganicColor, null)
-        cell(Modifier.weight(1f), t("ER Paid Boost", "Paid Boost avg ER"), if (paidPosts > 0) net.pujakarya.dmgdashboard.ui.Fmt.pct(paidEr, lang) else "-", ErPaidColor, "$paidPosts " + t("konten paid", "paid posts"))
+        cell(
+            Modifier.weight(1f).then(if (open != null) Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = t("Lihat konten Paid Boost", "See the Paid Boost posts"), onClick = open) else Modifier),
+            t("ER Paid Boost", "Paid Boost avg ER"), if (paidPosts > 0) net.pujakarya.dmgdashboard.ui.Fmt.pct(paidEr, lang) else "-", ErPaidColor, "$paidPosts " + t("konten paid", "paid posts") + if (open != null) " ›" else "",
+            if (open != null) ErPaidColor else Neutral.TextMuted,
+        )
     }
 }
 

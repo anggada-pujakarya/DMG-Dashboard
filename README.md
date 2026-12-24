@@ -100,6 +100,10 @@ performance, the creator details, a comparison of any 2 months, and lets the cli
 Decisions are written to the idea sheets in new columns **Keputusan Klien, Catatan Klien, Waktu Keputusan**
 (or *Client Decision, Client Note, Decided At* in English sheets). The team's own `Status` column is never touched.
 
+**Posts** (app and website): search published posts by words in the description, filter Organic / Paid Boost, and tag a post.
+Tapping *Paid Boost avg ER* opens that creator's paid posts. Tags are written to `METRIC STATUS` in the Campaign Tracker and
+the month's numbers are recalculated right away (AI notes follow at the next update). Needs engine 1.4.0 or newer.
+
 1. Update the engine: paste the new [`backend/Code.gs`](backend/Code.gs) into Apps Script →
    **Deploy → Manage deployments → Edit (pencil) → Version: New version → Deploy**. The web app URL stays the same.
 2. Repo → **Settings → Pages → Build and deployment → Source: GitHub Actions** (once).

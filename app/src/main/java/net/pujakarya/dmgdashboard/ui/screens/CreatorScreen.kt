@@ -104,7 +104,7 @@ fun CreatorScreen(state: UiState, vm: AppViewModel, key: String, expanded: Boole
                 modifier = Modifier.fillMaxSize().padding(horizontal = hPad),
                 left = {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        CreatorSummaryCard(month, c, pal)
+                        CreatorSummaryCard(month, c, pal) { vm.openPaidPosts(key) }
                         VolumeCard(c, pal)
                         OrganicPaidCard(c)
                         MetricsCard(c, pal)
@@ -120,7 +120,7 @@ fun CreatorScreen(state: UiState, vm: AppViewModel, key: String, expanded: Boole
             )
         } else {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = hPad, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                CreatorSummaryCard(month, c, pal)
+                CreatorSummaryCard(month, c, pal) { vm.openPaidPosts(key) }
                 VolumeCard(c, pal)
                 OrganicPaidCard(c)
                 MetricsCard(c, pal)
@@ -133,7 +133,7 @@ fun CreatorScreen(state: UiState, vm: AppViewModel, key: String, expanded: Boole
 }
 
 @Composable
-private fun CreatorSummaryCard(month: MonthData, c: CreatorBlock, pal: CreatorPalette) {
+private fun CreatorSummaryCard(month: MonthData, c: CreatorBlock, pal: CreatorPalette, onPaid: () -> Unit) {
     val lang = LocalLang.current
     val m = c.metrics.total
     SectionCard(container = pal.container, border = pal.containerStrong) {
@@ -150,7 +150,7 @@ private fun CreatorSummaryCard(month: MonthData, c: CreatorBlock, pal: CreatorPa
             ),
             valueColor = pal.onContainer,
         )
-        ErRow(m.avgEr, m.organic?.avgEr, m.paidBoost?.avgEr, m.paidBoost?.contents ?: 0, pal.onContainer)
+        ErRow(m.avgEr, m.organic?.avgEr, m.paidBoost?.avgEr, m.paidBoost?.contents ?: 0, pal.onContainer, onPaid)
         if (m.pending > 0) NoteBanner(tr("${m.pending} konten belum diisi metriknya; ditampilkan sebagai \"-\" dan belum ikut dihitung.", "${m.pending} posts have no metrics yet; shown as \"-\" and not counted yet."))
     }
 }
@@ -366,7 +366,7 @@ private fun PostInsightCard(p: Post, ins: Insight?, rank: Int, top: Boolean, avg
 }
 
 @Composable
-private fun MiniMetric(label: String, value: String) {
+internal fun MiniMetric(label: String, value: String) {
     Column {
         Text(label, style = MaterialTheme.typography.labelSmall, color = Neutral.TextMuted)
         Text(value, style = Numeric.merge(MaterialTheme.typography.labelLarge), color = Neutral.Text)

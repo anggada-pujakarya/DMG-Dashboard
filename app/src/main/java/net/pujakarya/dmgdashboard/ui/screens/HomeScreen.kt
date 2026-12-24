@@ -2,6 +2,7 @@
 
 package net.pujakarya.dmgdashboard.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -28,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,6 +46,7 @@ import net.pujakarya.dmgdashboard.ui.Links
 import net.pujakarya.dmgdashboard.ui.LocalLang
 import net.pujakarya.dmgdashboard.ui.components.DropdownPill
 import net.pujakarya.dmgdashboard.ui.components.EmptyState
+import net.pujakarya.dmgdashboard.ui.components.ErPaidColor
 import net.pujakarya.dmgdashboard.ui.components.ErRow
 import net.pujakarya.dmgdashboard.ui.components.KpiFlow
 import net.pujakarya.dmgdashboard.ui.components.LegendRow
@@ -101,12 +105,12 @@ fun HomeScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
             val month = state.month?.takeIf { it.ym == state.selectedYm }
             when {
                 month != null -> {
-                    KeySummaryCard(month)
+                    KeySummaryCard(month) { vm.openPaidPosts("ALL") }
                     if (expanded) {
-                        TwoPane(left = { CreatorCard(month, Creators.DEDY) { vm.openCreator(Creators.DEDY) } }, right = { CreatorCard(month, Creators.ANYA) { vm.openCreator(Creators.ANYA) } })
+                        TwoPane(left = { CreatorCard(month, Creators.DEDY, { vm.openPaidPosts(Creators.DEDY) }) { vm.openCreator(Creators.DEDY) } }, right = { CreatorCard(month, Creators.ANYA, { vm.openPaidPosts(Creators.ANYA) }) { vm.openCreator(Creators.ANYA) } })
                     } else {
-                        CreatorCard(month, Creators.DEDY) { vm.openCreator(Creators.DEDY) }
-                        CreatorCard(month, Creators.ANYA) { vm.openCreator(Creators.ANYA) }
+                        CreatorCard(month, Creators.DEDY, { vm.openPaidPosts(Creators.DEDY) }) { vm.openCreator(Creators.DEDY) }
+                        CreatorCard(month, Creators.ANYA, { vm.openPaidPosts(Creators.ANYA) }) { vm.openCreator(Creators.ANYA) }
                     }
                     SheetCta(month)
                 }
@@ -194,7 +198,7 @@ private fun UpdateControls(state: UiState, vm: AppViewModel) {
 }
 
 @Composable
-private fun KeySummaryCard(month: MonthData) {
+private fun KeySummaryCard(month: MonthData, onPaid: () -> Unit) {
     val lang = LocalLang.current
     val t = month.totals
     SectionCard {
@@ -224,9 +228,13 @@ private fun KeySummaryCard(month: MonthData) {
         val paid = t.paidBoost
         if (org != null && paid != null && paid.contents > 0) {
             Text(
-                tr("Organik: ", "Organic: ") + "${Fmt.compact(org.views, lang)} views · ER ${Fmt.pct(org.avgEr, lang)}   |   " +
-                    "Paid Boost: ${Fmt.compact(paid.views, lang)} views · ER ${Fmt.pct(paid.avgEr, lang)}",
+                tr("Organik: ", "Organic: ") + "${Fmt.compact(org.views, lang)} views · ER ${Fmt.pct(org.avgEr, lang)}",
                 style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary,
+            )
+            Text(
+                "Paid Boost: ${Fmt.compact(paid.views, lang)} views · ER ${Fmt.pct(paid.avgEr, lang)} ›",
+                style = MaterialTheme.typography.labelMedium, color = ErPaidColor,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onPaid).padding(vertical = 4.dp),
             )
         }
         if (t.pending > 0) {
@@ -258,7 +266,7 @@ private fun KeySummaryCard(month: MonthData) {
 }
 
 @Composable
-private fun CreatorCard(month: MonthData, key: String, onClick: () -> Unit) {
+private fun CreatorCard(month: MonthData, key: String, onPaid: () -> Unit, onClick: () -> Unit) {
     val lang = LocalLang.current
     val pal = paletteFor(key)
     val c = month.creator(key) ?: return
@@ -280,7 +288,7 @@ private fun CreatorCard(month: MonthData, key: String, onClick: () -> Unit) {
             ),
             valueColor = pal.onContainer,
         )
-        ErRow(m.avgEr, m.organic?.avgEr, m.paidBoost?.avgEr, m.paidBoost?.contents ?: 0, pal.onContainer)
+        ErRow(m.avgEr, m.organic?.avgEr, m.paidBoost?.avgEr, m.paidBoost?.contents ?: 0, pal.onContainer, onPaid)
         Text(tr("Organik vs Paid Boost", "Organic vs Paid Boost"), style = MaterialTheme.typography.labelLarge, color = pal.onContainer)
         OrganicPaidTable(m, compact = true)
         val views = Platforms.own.map { p -> p to (c.metrics.byPlatform.firstOrNull { it.platform == p }?.metrics?.views ?: 0.0) }
