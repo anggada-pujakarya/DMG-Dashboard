@@ -226,6 +226,7 @@ data class Idea(
     val executedYm: String? = null,
     val links: List<IdeaLink> = emptyList(),
     val refs: List<IdeaRef> = emptyList(),
+    val gear: List<String> = emptyList(), // "YouTube Shop Tag / Gear" column, engine 1.6.0+
     val note: Bi? = null,
     val source: String? = null,
     val sourceUrl: String? = null,

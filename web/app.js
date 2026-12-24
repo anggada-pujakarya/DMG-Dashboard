@@ -13,7 +13,8 @@ const LS = {
 };
 const CFG = window.DMG_CONFIG || {};
 // Posts screen: period is "ALL" (lifetime), a year "2026" or a month "202612"; type "ALL" leaves Stories out
-const PO_DEFAULT = { creator: "ALL", status: "ALL", platform: "ALL", type: "ALL", period: "ALL", q: "", sort: "date", page: 0 };
+const PO_DEFAULT = { creator: "ALL", status: "ALL", platform: "ALL", type: "ALL", period: "ALL", gadgets: [], q: "", sort: "date", page: 0 };
+const ID_DEFAULT = { creator: "ALL", status: "ALL", decision: "ALL", month: "ALL", limit: 40 };
 const PO_PAGE = 25;
 const S = {
   lang: LS.get("lang", "id"),
@@ -26,7 +27,10 @@ const S = {
   selectedYm: null,
   cmpA: null, cmpB: null, cmpCreator: "DEDY",
   edits: LS.get("edits", {}),      // ideaId -> { decision, note }
-  idF: { creator: "ALL", status: "ALL", decision: "ALL", month: "ALL", limit: 40 },
+  idF: { ...ID_DEFAULT },
+  sheet: null,                     // open filter panel: "posts" | "ideas"
+  allGadgets: false,               // the panel lists every gadget, not only the most discussed
+  deciding: {},                    // ideaId -> true while a saved decision is being changed
   postF: {}, rankP: {},
   tags: LS.get("tags", {}),        // postId -> the post as seen + { status: ORGANIC|PAID }, not sent yet
   poF: { ...PO_DEFAULT },
@@ -145,6 +149,8 @@ const P = {
   info: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z",
   warn: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
   drop: "M7 10l5 5 5-5z",
+  filter: "M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z",
+  close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
   search: "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
 };
 const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]}"/></svg>`;
@@ -344,6 +350,7 @@ async function saveDecisions() {
       i.decision = e.decision ? { status: e.decision, note: (e.note || "").trim() || null, at: r.at || null } : null;
     });
     ids.forEach(id => { if (!failed.has(id)) delete S.edits[id]; });
+    S.deciding = {};
     LS.set("edits", S.edits);
     let msg = tr(`Keputusan terkirim: ${r.updated} ide. Tim PUJAKARYA bisa melihatnya di sheet.`, `Decisions sent: ${r.updated} ideas. The PUJAKARYA team can see them in the sheets.`);
     if ((r.failed || []).length) msg += tr(` ${r.failed.length} gagal: `, ` ${r.failed.length} failed: `) + r.failed.map(f => (f.title || f.id) + " (" + f.error + ")").join("; ");
@@ -399,6 +406,27 @@ async function saveTags() {
 }
 const tagError = c => (c === "POST_NOT_FOUND" || c === "ROW_MOVED" ? tr("baris di sheet sudah berubah, tekan Perbarui lalu coba lagi", "the sheet row has changed, press Update now and try again") : c);
 
+/* ---------------- gadgets (rules in gadgets.json, shared with the Android app) ---------------- */
+let GADGETS = [];
+const gadgetCache = new Map(); // description -> keys
+async function loadGadgets() {
+  try {
+    const j = await (await fetch("gadgets.json", { cache: "no-cache" })).json();
+    GADGETS = j.categories.map(c => ({ ...c, match: c.match.map(x => new RegExp(x, "i")), ignore: (c.ignore || []).map(x => new RegExp(x, "gi")) }));
+    gadgetCache.clear(); render();
+  } catch (e) { /* the gadget filter stays hidden */ }
+}
+function gadgetsOf(p) {
+  const text = p.desc || "";
+  let keys = gadgetCache.get(text);
+  if (!keys) {
+    keys = GADGETS.filter(c => { const t = c.ignore.reduce((s, x) => s.replace(x, " "), text); return c.match.some(x => x.test(t)); }).map(c => c.key);
+    gadgetCache.set(text, keys);
+  }
+  return keys;
+}
+const gadgetLabel = k => { const c = GADGETS.find(x => x.key === k); return c ? tr(c.id, c.en) : k; };
+
 /* ---------------- routing ---------------- */
 function route() {
   const h = location.hash.replace(/^#\/?/, "");
@@ -427,13 +455,19 @@ const card = (inner, extra = "", tag = "section") => `<${tag} class="card ${extr
 const sectTitle = (t, sub, color) => `<div class="sect-title"><div><h2 class="title-m ${color || ""}" style="margin:0">${esc(t)}</h2>${sub ? `<div class="body-s c2">${esc(sub)}</div>` : ""}</div></div>`;
 const note = (text, warn) => `<div class="note ${warn ? "warn" : ""}">${icon(warn ? "warn" : "info")}<span>${esc(text)}</span></div>`;
 const pill = (text, c) => `<span class="pill ${c}">${esc(text)}</span>`;
-const kpi = (label, value, hint, color) => `<div class="kpi"><span class="label-m c2 ellipsis">${esc(label)}</span><span class="v ${color || ""}">${esc(value)}</span>${hint ? `<span class="body-s cm">${esc(hint)}</span>` : ""}</div>`;
+const kpi = (label, value, hint, color) => `<div class="kpi"><span class="label-m c2">${esc(label)}</span><span class="v ${color || ""}">${esc(value)}</span>${hint ? `<span class="body-s cm">${esc(hint)}</span>` : ""}</div>`;
 const progress = () => `<div class="progress" role="progressbar" aria-label="${tr("Memuat", "Loading")}"></div>`;
 const empty = (t, b) => `<div class="empty"><div class="title-m">${esc(t)}</div><div class="body-m c2">${esc(b)}</div></div>`;
 function dropdown(act, value, options, label) {
   return `<label class="ddp"><span class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">${esc(label || "")}</span>
     <select data-act="${act}">${options.map(([v, l]) => `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>${icon("drop")}</label>`;
 }
+/** One Filter button replaces the rows of buttons; what is switched on shows as removable tags below it. */
+const filterButton = (sheet, n) => `<button class="btn outline filterbtn" data-act="sheet" data-v="${sheet}" aria-haspopup="dialog">${icon("filter")}${tr("Filter", "Filter")}${n ? `<span class="count">${n}</span>` : ""}</button>`;
+const activeFilters = items => (items.length ? `<div class="active">${items.map(([k, v, l]) =>
+  `<button class="tag" data-act="unfilter" data-k="${k}" data-v="${esc(v)}" aria-label="${tr("Hapus filter", "Remove filter")} ${esc(l)}">${esc(l)}${icon("close")}</button>`).join("")}<button class="clear" data-act="clearfilters">${tr("Hapus semua", "Clear all")}</button></div>` : "");
+const choice = (act, label, value, options) => `<label class="choice"><span class="label-m c2">${esc(label)}</span><span class="ddp"><select data-act="${act}">${options.map(([v, l]) =>
+  `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>${icon("drop")}</span></label>`;
 const chips = (act, options, selected, big) => `<div class="chips" role="group">${options.map(([v, l]) =>
   `<button class="chip ${big ? "big" : ""}" data-act="${act}" data-v="${esc(v)}" aria-pressed="${v === selected}">${esc(l)}</button>`).join("")}</div>`;
 function stack(segs, h16) {
@@ -443,7 +477,7 @@ function stack(segs, h16) {
 const legend = items => `<div class="legend">${items.map(([l, c]) => `<span><i style="background:${c}"></i>${esc(l)}</span>`).join("")}</div>`;
 function hbars(rows) {
   const max = Math.max(1, ...rows.map(r => (isNum(r[1]) ? r[1] : 0)));
-  return `<div class="hbars">${rows.map(([l, v, c]) => `<div class="hbar"><span class="body-s c2 ellipsis">${esc(l)}</span>
+  return `<div class="hbars">${rows.map(([l, v, c]) => `<div class="hbar"><span class="body-s c2">${esc(l)}</span>
     <div class="t"><span class="${isNum(v) && v > 0 ? "" : "zero"}" style="width:${isNum(v) ? Math.max(0, v) / max * 100 : 0}%;background:${c}"></span></div>
     <span class="v">${esc(Fmt.compact(v))}</span></div>`).join("")}</div>`;
 }
@@ -488,7 +522,7 @@ const creatorOf = (m, k) => ((m && m.creators) || []).find(c => c.key === k);
 function erRow(m, color, key) {
   const paidN = (m.paidBoost && m.paidBoost.contents) || 0;
   const cell = (label, value, c, hint, open) => {
-    const inner = `<span class="label-m c2">${esc(label)}</span><span class="v" style="color:${c}">${esc(value)}</span>${hint ? `<span class="body-s ${open ? "more" : "cm"} ellipsis">${esc(hint)}</span>` : ""}`;
+    const inner = `<span class="label-m c2">${esc(label)}</span><span class="v" style="color:${c}">${esc(value)}</span>${hint ? `<span class="body-s ${open ? "more" : "cm"}">${esc(hint)}</span>` : ""}`;
     return open ? `<button class="ercell open" data-act="paid" data-v="${esc(open)}" title="${tr("Lihat konten Paid Boost", "See the Paid Boost posts")}">${inner}</button>` : `<div class="ercell">${inner}</div>`;
   };
   return `<div class="er3">${cell(tr("Rata-rata ER", "Average ER"), Fmt.pct(m.avgEr), color || "var(--text)", tr("organik + paid", "organic + paid"))}${cell(tr("ER Organik", "Organic avg ER"), Fmt.pct(m.organic && m.organic.avgEr), "var(--er-org)")}${cell(tr("ER Paid Boost", "Paid Boost avg ER"), paidN > 0 ? Fmt.pct(m.paidBoost.avgEr) : "-", "var(--er-paid)", paidN + tr(" konten paid", " paid posts") + (paidN > 0 && key ? " ›" : ""), paidN > 0 && key)}</div>`;
@@ -509,7 +543,7 @@ function creatorCard(m, key) {
   const t = (c.metrics && c.metrics.total) || {};
   let h = `<div class="row"><div class="grow"><div class="title-l on">${esc(Fmt.creator(key))}</div><div class="body-s strong">${esc(handles(key))}</div></div><span class="label-l strong semi">${tr("Detail ›", "Details ›")}</span></div>`;
   const s = bi(c.summary);
-  if (s) h += `<p class="body-m on clamp5" style="margin:0">${esc(s)}</p>`;
+  if (s) h += `<p class="body-m on" style="margin:0">${esc(s)}</p>`;
   h += `<div class="kpis">${kpi("Views", Fmt.compact(t.views), null, "on")}${kpi("Engagement", Fmt.compact(t.engagements), null, "on")}${kpi(tr("Konten", "Content"), Fmt.num(t.contents || 0), "+ " + (t.stories || 0) + " Story", "on")}</div>`;
   h += erRow(t, "var(--on)", key);
   h += `<div class="label-l on">${tr("Organik vs Paid Boost", "Organic vs Paid Boost")}</div>` + organicPaidTable(t, true);
@@ -620,7 +654,7 @@ function rankingsCard(m, c) {
 }
 function postCard(p, ins, rank, top, avgEr) {
   let h = `<div class="flow">${pill("#" + rank, top ? "st-PUBLISHED" : "st-REJECTED")}${pill(Fmt.platform(p.platform) + " · " + Fmt.type(p.type), "p-cont")}${pill(p.paid ? "Paid Boost" : tr("Organik", "Organic"), p.paid ? "p-paid" : "p-org")}${pill(Fmt.date(p.date), "p-track")}</div>`;
-  h += `<div class="body-m clamp4">${esc(p.desc)}</div>`;
+  h += `<div class="body-m">${esc(p.desc)}</div>`;
   h += `<div class="mini">${[["Views", Fmt.num(p.views)], ["Likes", Fmt.num(p.likes)], [tr("Komentar", "Comments"), Fmt.num(p.comments)], ["Share", Fmt.num(p.shares)], ["Saves", Fmt.num(p.saves)], ["ER", Fmt.pct(p.er)]].map(([l, v]) => `<div><span class="label-s cm">${esc(l)}</span><b>${esc(v)}</b></div>`).join("")}</div>`;
   if (isNum(p.er) && isNum(avgEr)) h += `<div class="label-m num" style="color:${top ? "var(--pub-fg)" : "var(--rej-fg)"}">ER ${esc(Fmt.pct(p.er))} · ${esc(Fmt.signedPts(p.er - avgEr))} ${tr("poin vs rata-rata", "pts vs average")} ${esc(Fmt.pct(avgEr))}</div>`;
   if (ins) {
@@ -637,13 +671,13 @@ function contentList(m, key) {
   const types = ["ALL"].concat(TYPE_ORDER.filter(t => all.some(x => x.type === t)));
   const list = all.filter(p => (f.platform === "ALL" || p.platform === f.platform) && (f.type === "ALL" || p.type === f.type));
   let h = sectTitle(tr("Semua konten tayang", "All published content"), tr(`${list.length} konten · ketuk ↗ untuk membuka`, `${list.length} posts · tap ↗ to open`));
-  h += chips("postp", plats.map(p => [p, p === "ALL" ? tr("Semua platform", "All platforms") : Fmt.platform(p)]), f.platform);
-  h += chips("postt", types.map(t => [t, t === "ALL" ? tr("Semua jenis", "All types") : Fmt.type(t)]), f.type);
+  h += `<div class="row wrap">${dropdown("postp", f.platform, plats.map(p => [p, p === "ALL" ? tr("Semua platform", "All platforms") : Fmt.platform(p)]), "Platform")}
+    ${dropdown("postt", f.type, types.map(t => [t, t === "ALL" ? tr("Semua jenis", "All types") : Fmt.type(t)]), tr("Jenis konten", "Content type"))}</div>`;
   h += `<div class="list">${list.slice(0, f.limit).map(p => {
     const metric = p.type === "STORY" ? tr("Story · metrik tidak dihitung (-)", "Story · metrics not tracked (-)") : p.pending ? tr("Metrik belum diisi (-)", "Metrics not filled in yet (-)")
       : `${Fmt.compact(p.views)} views · ${Fmt.compact(p.eng)} eng · ER ${Fmt.pct(p.er)}`;
     return `<div class="postrow"><div><span class="label-m strong">${esc(Fmt.date(p.date) + " · " + Fmt.platform(p.platform) + " · " + Fmt.type(p.type) + (p.paid ? " · Paid Boost" : ""))}</span>
-      <span class="body-s clamp2">${esc(p.desc)}</span>${p.collab ? `<span class="label-s cm ellipsis">${tr("Kolaborasi: ", "Collab: ")}${esc(p.collab)}</span>` : ""}
+      <span class="body-s">${esc(p.desc)}</span>${p.collab ? `<span class="label-s cm">${tr("Kolaborasi: ", "Collab: ")}${esc(p.collab)}</span>` : ""}
       <span class="label-s c2 num">${esc(metric)}</span></div>${p.link ? `<a class="linkbtn" href="${esc(p.link)}" target="_blank" rel="noopener" aria-label="${tr("Buka konten", "Open post")}">↗</a>` : ""}</div>`;
   }).join("")}</div>`;
   if (list.length > f.limit) h += `<div><button class="btn text" data-act="postmore">${tr(`Tampilkan lebih banyak (${list.length - f.limit})`, `Show more (${list.length - f.limit})`)}</button></div>`;
@@ -681,13 +715,14 @@ const SORTS = () => [["date", tr("Terbaru", "Most recent")], ["er", tr("ER terti
   ["shares", tr("Share & Repost terbanyak", "Most shares & reposts")], ["eng", tr("Engagement tertinggi", "Highest engagement")]];
 const typeMatches = (p, type) => (type === "ALL" ? p.type !== "STORY" : p.type === type);
 /** Every filter except the content type, so the type counts always match the list below them. */
-function postsInScope() {
+function postsInScope(skipGadgets) {
   const f = S.poF, words = f.q.toLowerCase().split(/\s+/).filter(Boolean);
   return postSources().flatMap(k => (sourceData(k) || {}).posts || []).filter(p => {
     if (f.period !== "ALL" && !p.id.startsWith(f.period)) return false;
     if (f.creator !== "ALL" && p.creator !== f.creator) return false;
     if (f.status !== "ALL" && (f.status === "PAID") !== !!p.paid) return false;
     if (f.platform !== "ALL" && p.platform !== f.platform) return false;
+    if (!skipGadgets && f.gadgets.length && !gadgetsOf(p).some(g => f.gadgets.includes(g))) return false;
     if (!words.length) return true;
     const text = ((p.desc || "") + " " + (p.collab || "")).toLowerCase();
     return words.every(w => text.includes(w));
@@ -712,23 +747,23 @@ function typeCounts(scope) {
   const f = S.poF, ks = postSources();
   let counts = null;
   if (ks.every(sourceData)) { counts = {}; scope.forEach(p => { counts[p.type] = (counts[p.type] || 0) + 1; }); }
-  else if (libYears() && f.period.length !== 6 && f.status === "ALL" && f.platform === "ALL" && !f.q.trim()) counts = libCounts(f.period, f.creator);
+  else if (libYears() && f.period.length !== 6 && f.status === "ALL" && f.platform === "ALL" && !f.gadgets.length && !f.q.trim()) counts = libCounts(f.period, f.creator);
   const types = TYPE_ORDER.filter(t => t !== "STORY" && ((counts && counts[t]) || f.type === t)).concat("STORY");
-  const tile = (t, label, n) => `<button class="typetile" data-act="pot" data-v="${t}" aria-pressed="${f.type === t}"><b>${counts ? Fmt.num(n || 0) : "…"}</b><span class="label-s">${esc(label)}</span></button>`;
-  return `<div class="types">${tile("ALL", tr("Semua (di luar Story)", "All (excl. Stories)"), counts && noStory(counts))}${types.map(t => tile(t, Fmt.type(t), counts && counts[t])).join("")}</div>`;
+  const tile = (t, label, n) => `<button class="typetab" data-act="pot" data-v="${t}" aria-pressed="${f.type === t}">${esc(label)} <b>${counts ? Fmt.num(n || 0) : "…"}</b></button>`;
+  return `<div class="types" role="group" aria-label="${tr("Jenis konten", "Content type")}">${tile("ALL", tr("Semua", "All"), counts && noStory(counts))}${types.map(t => tile(t, Fmt.type(t), counts && counts[t])).join("")}</div>`;
 }
 function tagCard(p) {
-  const ed = tagEdit(p), cur = ed ? ed.status : p.paid ? "PAID" : "ORGANIC";
-  let h = `<div class="flow">${pill(Fmt.creatorShort(p.creator), "p-contS")}${pill(Fmt.platform(p.platform) + " · " + Fmt.type(p.type), "p-cont")}${pill(p.paid ? "Paid Boost" : tr("Organik", "Organic"), p.paid ? "p-paid" : "p-org")}${pill(Fmt.date(p.date), "p-track")}</div>`;
-  h += `<div class="body-m clamp4">${esc(p.desc || "-")}</div>`;
+  const ed = tagEdit(p), cur = ed ? ed.status : p.paid ? "PAID" : "ORGANIC", gs = gadgetsOf(p);
+  let h = `<div class="flow">${pill(Fmt.creatorShort(p.creator), "p-contS")}<label class="pill tagpick ${cur === "PAID" ? "p-paid" : "p-org"}"><span class="sr">${tr("Organik atau Paid Boost", "Organic or Paid Boost")}</span>
+    <select data-act="tag" data-id="${esc(p.id)}" ${S.saving ? "disabled" : ""}><option value="ORGANIC" ${cur === "ORGANIC" ? "selected" : ""}>${tr("Organik", "Organic")}</option><option value="PAID" ${cur === "PAID" ? "selected" : ""}>Paid Boost</option></select>${icon("drop")}</label>${ed ? pill(tr("Belum dikirim", "Not sent yet"), "st-ADAPTED") : ""}</div>`;
+  h += `<div class="label-m c2">${esc([Fmt.date(p.date), Fmt.platform(p.platform), Fmt.type(p.type)].join(" · "))}</div>`;
+  h += `<div class="body-m">${esc(p.desc || "-")}</div>`;
+  if (gs.length) h += `<div class="label-m strong">${esc(gs.map(gadgetLabel).join(" · "))}</div>`;
   if (p.collab) h += `<div class="label-s cm">${tr("Kolaborasi: ", "Collab: ")}${esc(p.collab)}</div>`;
   if (p.type === "STORY") h += `<div class="label-s c2">${tr("Story · metrik tidak dihitung (-)", "Story · metrics not tracked (-)")}</div>`;
   else if (p.pending) h += `<div class="label-s c2">${tr("Metrik belum diisi (-)", "Metrics not filled in yet (-)")}</div>`;
   else h += `<div class="mini">${[["views", "Views"], ["likes", "Likes"], ["comments", tr("Komentar", "Comments")], ["shares", "Share & Repost"], ["saves", "Saves"], ["eng", "Engagement"], ["er", "ER"]].map(([k, l]) => `<div class="${S.poF.sort === k ? "hit" : ""}"><span class="label-s cm">${esc(l)}</span><b>${esc(k === "er" ? Fmt.pct(p.er) : Fmt.num(p[k]))}</b></div>`).join("")}</div>`;
   if (p.link) h += `<div><a class="linkbtn" href="${esc(p.link)}" target="_blank" rel="noopener">${tr("Lihat konten ↗", "View post ↗")}</a></div>`;
-  const b = (v, l) => `<button class="tag-${v}" data-act="tag" data-id="${esc(p.id)}" data-v="${v}" aria-pressed="${cur === v}" ${S.saving ? "disabled" : ""}>${l}</button>`;
-  h += `<div class="decbox"><div class="row"><span class="label-l grow">${tr("Konten ini", "This post is")}</span>${ed ? pill(tr("Belum dikirim", "Not sent yet"), "st-ADAPTED") : ""}</div>
-    <div class="seg two2" role="group" aria-label="${tr("Organik atau Paid Boost", "Organic or Paid Boost")}">${b("ORGANIC", tr("Organik", "Organic"))}${b("PAID", "Paid Boost")}</div></div>`;
   return `<article class="card p16 ${cls(p.creator)}">${h}</article>`;
 }
 /** Everything under the search box. Re-rendered on its own while typing, so the keyboard isn't interrupted. */
@@ -737,34 +772,91 @@ function postResults(scope) {
   const loading = ks.some(k => S.loading["p" + k]), missing = ks.filter(k => !sourceData(k) && !S.loading["p" + k]);
   const pages = Math.max(1, Math.ceil(list.length / PO_PAGE)), page = Math.min(f.page, pages - 1), from = page * PO_PAGE;
   const shown = list.slice(from, from + PO_PAGE);
-  let h = `<div class="span row"><span class="label-l c2 grow" role="status">${tr(`${Fmt.num(list.length)} konten ditemukan`, `${Fmt.num(list.length)} posts found`)}</span></div>`;
+  let h = `<div class="span"><div class="label-l c2" role="status">${tr(`${Fmt.num(list.length)} konten`, `${Fmt.num(list.length)} posts`)} · ${esc(periodLabel())}</div>
+    ${list.length ? `<div class="body-s cm">${tr("Label Organik / Paid Boost di kartu bisa diketuk untuk mengubahnya.", "Tap the Organic / Paid Boost label on a post to change it.")}</div>` : ""}</div>`;
   if (loading) h += `<div class="span">${progress()}</div>`;
   if (missing.length && !loading) h += `<div class="span">${note(tr("Belum bisa dimuat: ", "Couldn't load: ") + missing.map(k => (k.length === 4 ? k : Fmt.ym(k))).join(", "), true)}<div style="margin-top:8px"><button class="btn outline sm" data-act="poretry">${tr("Coba lagi", "Try again")}</button></div></div>`;
-  if (!list.length && !loading && !missing.length) h += `<div class="span">${card(empty(tr("Tidak ada konten", "No posts"), f.period !== "ALL" ? tr("Coba kata lain, atau pilih \"Sepanjang waktu\".", "Try another word, or choose \"Lifetime\".") : tr("Tidak ada konten yang cocok dengan pencarian ini.", "No posts match this search.")))}</div>`;
+  if (!list.length && !loading && !missing.length) h += `<div class="span">${card(empty(tr("Tidak ada konten", "No posts"), f.period !== "ALL" ? tr("Coba kata lain, atau hapus filter periode.", "Try another word, or remove the period filter.") : tr("Tidak ada konten yang cocok dengan pencarian ini.", "No posts match this search.")))}</div>`;
   h += shown.map(tagCard).join("");
   if (pages > 1) h += `<nav class="span pager" aria-label="${tr("Halaman", "Pages")}"><button class="btn outline sm" data-act="popage" data-v="${page - 1}" ${page ? "" : "disabled"}>${tr("Sebelumnya", "Previous")}</button>
     <span class="label-m c2 num">${Fmt.num(from + 1)}–${Fmt.num(from + shown.length)} ${tr("dari", "of")} ${Fmt.num(list.length)}<br>${tr("Halaman", "Page")} ${page + 1}/${pages}</span>
     <button class="btn outline sm" data-act="popage" data-v="${page + 1}" ${page < pages - 1 ? "" : "disabled"}>${tr("Berikutnya", "Next")}</button></nav>`;
   return h;
 }
+function periodLabel() {
+  const p = S.poF.period;
+  return p === "ALL" ? since() || tr("Sepanjang waktu", "Lifetime") : p.length === 6 ? Fmt.ym(p) : tr("Tahun ", "Year ") + p;
+}
+/** What is switched on, as [filter, value, label]. */
+function postFilters() {
+  const f = S.poF, out = [];
+  if (f.period !== "ALL") out.push(["period", "", periodLabel()]);
+  if (f.creator !== "ALL") out.push(["creator", "", Fmt.creator(f.creator)]);
+  if (f.status !== "ALL") out.push(["status", "", f.status === "PAID" ? "Paid Boost" : tr("Organik", "Organic")]);
+  if (f.platform !== "ALL") out.push(["platform", "", Fmt.platform(f.platform)]);
+  f.gadgets.forEach(g => out.push(["gadgets", g, gadgetLabel(g)]));
+  return out;
+}
 function postsScreen() {
   ensurePosts();
-  const f = S.poF, scope = postsInScope(), isMonth = f.period.length === 6;
-  let counts = sectTitle(tr("Jumlah konten per jenis", "Published content by type"), f.period === "ALL" ? since() : isMonth ? Fmt.ym(f.period) : tr("Tahun ", "Year ") + f.period);
-  counts += `<div class="dedy">${chips("poy", [["ALL", tr("Sepanjang waktu", "Lifetime")]].concat(indexYears().map(y => [y, y])), f.period, true)}</div>`;
-  counts += `<div id="postcounts">${typeCounts(scope)}</div>`;
-  const months = indexYms().filter(ym => f.period === "ALL" || ym.startsWith(f.period.slice(0, 4)));
-  let filter = `<label class="search"><span class="sr">${tr("Cari konten", "Search posts")}</span>${icon("search")}<input type="search" id="postq" data-act="poq" enterkeyhint="search" autocomplete="off" placeholder="${tr("Cari kata di deskripsi konten…", "Search words in post descriptions…")}" value="${esc(f.q)}"></label>`;
-  filter += `<div class="row wrap"><div class="row"><span class="label-l c2">${tr("Urutkan: ", "Sort by: ")}</span>${dropdown("pos-sort", f.sort, SORTS(), tr("Urutkan", "Sort by"))}</div>
-    <div class="row"><span class="label-l c2">${tr("Bulan: ", "Month: ")}</span>${dropdown("pom", isMonth ? f.period : "", [["", tr("Semua bulan", "All months")]].concat(months.map(m => [m, Fmt.ym(m)])), tr("Bulan", "Month"))}</div></div>`;
-  filter += `<div class="${f.creator === "ANYA" ? "anya" : "dedy"}" style="display:flex;flex-direction:column;gap:8px">
-    ${chips("poc", [["ALL", tr("Semua kreator", "All creators")], ["DEDY", "Dedy Irvan"], ["ANYA", "Anya"]], f.creator)}
-    ${chips("pos", [["ALL", tr("Organik & Paid", "Organic & Paid")], ["ORGANIC", tr("Organik", "Organic")], ["PAID", "Paid Boost"]], f.status)}
-    ${chips("pop", [["ALL", tr("Semua platform", "All platforms")]].concat(OWN.concat(["PARTNER"]).map(p => [p, Fmt.platform(p)])), f.platform)}</div>`;
+  const f = S.poF, scope = postsInScope(), on = postFilters();
+  let filter = `<label class="search"><span class="sr">${tr("Cari konten", "Search posts")}</span>${icon("search")}<input type="search" id="postq" data-act="poq" enterkeyhint="search" autocomplete="off" placeholder="${tr("Cari konten…", "Search posts…")}" value="${esc(f.q)}"></label>`;
+  filter += `<div class="bar">${filterButton("posts", on.length)}${dropdown("pos-sort", f.sort, SORTS(), tr("Urutkan", "Sort by"))}</div>`;
+  filter += activeFilters(on);
   if (f.sort === "saves" || f.sort === "shares") filter += note(tr("Sebagian besar konten YouTube tidak punya data saves dan share, jadi muncul di urutan akhir.", "Most YouTube posts have no saves or shares data, so they come last."));
-  filter += note(tr("Pilih Organik atau Paid Boost di kartu konten, lalu tekan Kirim. Pilihan ini mengubah kolom METRIC STATUS di Campaign Tracker, dan rata-rata ER langsung dihitung ulang.", "Choose Organic or Paid Boost on a post, then press Send. This changes the METRIC STATUS column in the Campaign Tracker, and the average ER is recalculated right away."));
-  const hdr = header({ title: tr("Konten Tayang", "Published Posts"), subtitle: tr("Jumlah per jenis, peringkat, dan tanda Organik / Paid Boost", "Counts by type, rankings, and Organic / Paid Boost tags") });
-  return hdr + `<main class="page">${card(counts)}${card(filter)}<div class="ideas" id="postresults">${postResults(scope)}</div><div style="height:${Object.keys(S.tags).length ? 72 : 0}px"></div></main>`;
+  filter += `<div id="postcounts">${typeCounts(scope)}</div>`;
+  const hdr = header({ title: tr("Konten Tayang", "Published Posts"), subtitle: tr("Cari, saring, dan urutkan semua konten", "Search, filter and sort every post") });
+  return hdr + `<main class="page">${card(filter, "")}<div class="ideas" id="postresults">${postResults(scope)}</div><div style="height:${Object.keys(S.tags).length ? 72 : 0}px"></div></main>`;
+}
+const GADGETS_SHORT = 8;
+function gadgetChoices() {
+  if (!GADGETS.length) return "";
+  const f = S.poF, n = {};
+  postsInScope(true).filter(p => typeMatches(p, f.type)).forEach(p => gadgetsOf(p).forEach(g => { n[g] = (n[g] || 0) + 1; }));
+  // most discussed first; a category without posts only shows while it is ticked
+  const all = GADGETS.filter(c => n[c.key] || f.gadgets.includes(c.key)).sort((a, b) => (n[b.key] || 0) - (n[a.key] || 0));
+  const shown = S.allGadgets ? all : all.filter((c, i) => i < GADGETS_SHORT || f.gadgets.includes(c.key));
+  return `<fieldset class="gadgets"><legend class="label-l">${tr("Gadget yang dibahas", "Gadget discussed")}</legend>
+    <div class="body-s c2">${tr("Bisa pilih lebih dari satu. Dibaca dari deskripsi di Campaign Tracker.", "You can pick more than one. Read from the descriptions in the Campaign Tracker.")}</div>
+    <div class="checks">${shown.map(c => `<label class="check"><input type="checkbox" data-act="pog" value="${c.key}" ${f.gadgets.includes(c.key) ? "checked" : ""}><span class="grow">${esc(tr(c.id, c.en))}</span><span class="cm num">${Fmt.num(n[c.key] || 0)}</span></label>`).join("") || `<div class="body-s cm">${tr("Tidak ada gadget pada konten ini.", "No gadgets in these posts.")}</div>`}</div>
+    ${all.length > shown.length || S.allGadgets ? `<button type="button" class="linkbtn" data-act="allgadgets">${S.allGadgets ? tr("Tampilkan lebih sedikit", "Show fewer") : tr(`Tampilkan ${all.length - shown.length} gadget lainnya`, `Show ${all.length - shown.length} more gadgets`)}</button>` : ""}</fieldset>`;
+}
+/** The filter panel: slides up on phones, a window on wider screens. Every change applies right away. */
+function renderSheet() {
+  const el = document.getElementById("sheet"), tab = route().tab;
+  if (!S.sheet || S.sheet !== tab || !S.code) { S.sheet = null; if (el.open) el.close(); return; }
+  let body, n, label;
+  if (S.sheet === "posts") {
+    const f = S.poF, months = indexYms();
+    body = `<div class="choices">${choice("f-period", tr("Periode", "Period"), f.period, [["ALL", tr("Sepanjang waktu", "Lifetime")]].concat(indexYears().map(y => [y, tr("Tahun ", "Year ") + y]), months.map(m => [m, Fmt.ym(m)])))}
+      ${choice("f-creator", tr("Kreator", "Creator"), f.creator, [["ALL", tr("Semua kreator", "All creators")]].concat(CREATORS.map(k => [k, Fmt.creator(k)])))}
+      ${choice("f-platform", "Platform", f.platform, [["ALL", tr("Semua platform", "All platforms")]].concat(OWN.concat(["PARTNER"]).map(p => [p, Fmt.platform(p)])))}
+      ${choice("f-status", tr("Organik / Paid", "Organic / Paid"), f.status, [["ALL", tr("Organik & Paid", "Organic & Paid")], ["ORGANIC", tr("Organik", "Organic")], ["PAID", "Paid Boost"]])}</div>${gadgetChoices()}`;
+    n = postsInScope().filter(p => typeMatches(p, f.type)).length;
+    label = tr(`Lihat ${Fmt.num(n)} konten`, `Show ${Fmt.num(n)} posts`);
+  } else {
+    const f = S.idF;
+    body = `<div class="choices">${choice("f-creator", tr("Kreator", "Creator"), f.creator, [["ALL", tr("Semua kreator", "All creators")]].concat(CREATORS.map(k => [k, Fmt.creator(k)])))}
+      ${choice("f-month", tr("Bulan usulan", "Proposed month"), f.month, ideaMonths().map(m => [m, m === "ALL" ? tr("Semua bulan", "All months") : Fmt.ym(m)]))}
+      ${choice("f-status", tr("Status tayang", "Publishing status"), f.status, [["ALL", tr("Semua status", "All statuses")]].concat(STATUSES.map(s => [s, Fmt.ideaStatus(s)])))}
+      ${choice("f-decision", tr("Keputusan klien", "Client decision"), f.decision, [["ALL", tr("Semua keputusan", "All decisions")]].concat(["PENDING"].concat(DECISIONS).map(s => [s, Fmt.decision(s)])))}</div>`;
+    n = ideasShown().list.length;
+    label = tr(`Lihat ${Fmt.num(n)} ide`, `Show ${Fmt.num(n)} ideas`);
+  }
+  const old = el.querySelector(".sheet-body"), top = old ? old.scrollTop : 0, ae = document.activeElement;
+  const focus = ae && el.contains(ae) && ae.dataset.act ? `[data-act="${ae.dataset.act}"]${ae.type === "checkbox" ? `[value="${ae.value}"]` : ""}` : null;
+  el.innerHTML = `<div class="sheet-head"><h2 class="title-l grow" style="margin:0">Filter</h2><button class="iconbtn" data-act="closesheet" aria-label="${tr("Tutup", "Close")}">${icon("close")}</button></div>
+    <div class="sheet-body">${body}</div>
+    <div class="sheet-foot"><button class="btn text" data-act="clearfilters">${tr("Hapus semua", "Clear all")}</button><button class="btn grow" data-act="closesheet">${label}</button></div>`;
+  if (!el.open) el.showModal();
+  el.querySelector(".sheet-body").scrollTop = top;
+  if (focus) { const t = el.querySelector(focus); if (t) t.focus(); }
+}
+/** Changes one filter of the screen being shown. */
+function setFilter(k, v) {
+  if (route().tab === "ideas") { S.idF[k] = v; S.idF.limit = 40; }
+  else { S.poF[k] = v; S.poF.page = 0; }
+  render();
 }
 /** Home: published content by type, per year and lifetime. Uses only the index, so it adds no download. */
 function contentCountsCard() {
@@ -871,25 +963,29 @@ const ideaById = id => ((S.ideas && S.ideas.ideas) || []).find(i => i.id === id)
 const decisionOf = i => (S.edits[i.id] ? S.edits[i.id].decision : (i.decision && i.decision.status)) || "PENDING";
 const savedDecision = i => (i.decision && i.decision.status) || "PENDING";
 const statusOf = i => (STATUSES.includes(i.status) ? i.status : "PENDING");
-function ideasScreen() {
-  const ideas = (S.ideas && S.ideas.ideas) || [];
-  const f = S.idF;
-  const months = ["ALL"].concat([...new Set(ideas.map(i => i.proposedYm).filter(Boolean))].sort().reverse());
-  if (!months.includes(f.month)) f.month = "ALL";
-  const base = ideas.filter(i => (f.creator === "ALL" || i.creator === f.creator) && (f.month === "ALL" || i.proposedYm === f.month));
-  const order = ["PENDING"].concat(DECISIONS);
+const ideaMonths = () => ["ALL"].concat([...new Set(((S.ideas && S.ideas.ideas) || []).map(i => i.proposedYm).filter(Boolean))].sort().reverse());
+/** base = the creator and month chosen (for the summaries); list = also the status and decision. */
+function ideasShown() {
+  const f = S.idF, order = ["PENDING"].concat(DECISIONS);
+  if (!ideaMonths().includes(f.month)) f.month = "ALL";
+  const base = ((S.ideas && S.ideas.ideas) || []).filter(i => (f.creator === "ALL" || i.creator === f.creator) && (f.month === "ALL" || i.proposedYm === f.month));
   const list = base.filter(i => (f.status === "ALL" || statusOf(i) === f.status) && (f.decision === "ALL" || savedDecision(i) === f.decision))
     .sort((a, b) => (b.proposedYm || "").localeCompare(a.proposedYm || "") || order.indexOf(savedDecision(a)) - order.indexOf(savedDecision(b)) || (a.creator || "").localeCompare(b.creator || ""));
-  const pal = f.creator === "ANYA" ? "anya" : "dedy";
-  let filter = sectTitle(tr("Filter", "Filter"), tr(`${Math.min(list.length, f.limit)} dari ${list.length} ide ditampilkan · total ${ideas.length}`, `Showing ${Math.min(list.length, f.limit)} of ${list.length} ideas · ${ideas.length} in total`));
-  filter += `<div class="${pal}" style="display:flex;flex-direction:column;gap:8px">${chips("idc", [["ALL", tr("Semua kreator", "All creators")], ["DEDY", "Dedy Irvan"], ["ANYA", "Anya"]], f.creator)}
-    <span class="label-l c2">${tr("Status tayang", "Publishing status")}</span>
-    ${chips("ids", [["ALL", tr("Semua status", "All statuses")]].concat(STATUSES.map(s => [s, Fmt.ideaStatus(s)])), f.status)}
-    <span class="label-l c2">${tr("Keputusan klien", "Client decision")}</span>
-    ${chips("idd", [["ALL", tr("Semua keputusan", "All decisions")]].concat(order.map(s => [s, Fmt.decision(s)])), f.decision)}</div>`;
-  filter += `<div class="row"><span class="label-l c2">${tr("Bulan usulan: ", "Proposed month: ")}</span>${dropdown("idm", f.month, months.map(m => [m, m === "ALL" ? tr("Semua bulan", "All months") : Fmt.ym(m)]), tr("Bulan usulan", "Proposed month"))}</div>`;
-  if (S.loading.ideas) filter += progress();
-  let h = `<div class="span">${card(filter)}</div><div class="span">${statusSummary(base)}</div><div class="span">${decisionSummary(base)}</div>`;
+  return { base, list };
+}
+function ideaFilters() {
+  const f = S.idF, out = [];
+  if (f.month !== "ALL") out.push(["month", "", Fmt.ym(f.month)]);
+  if (f.creator !== "ALL") out.push(["creator", "", Fmt.creator(f.creator)]);
+  if (f.status !== "ALL") out.push(["status", "", tr("Status: ", "Status: ") + Fmt.ideaStatus(f.status)]);
+  if (f.decision !== "ALL") out.push(["decision", "", tr("Keputusan: ", "Decision: ") + Fmt.decision(f.decision)]);
+  return out;
+}
+function ideasScreen() {
+  const ideas = (S.ideas && S.ideas.ideas) || [], f = S.idF;
+  const { base, list } = ideasShown(), on = ideaFilters();
+  const filter = `<div class="row">${filterButton("ideas", on.length)}<span class="body-s c2 grow" role="status">${list.length === ideas.length ? tr(`${ideas.length} ide`, `${ideas.length} ideas`) : tr(`${list.length} dari ${ideas.length} ide`, `${list.length} of ${ideas.length} ideas`)}</span></div>${activeFilters(on)}${S.loading.ideas ? progress() : ""}`;
+  let h = `<div class="span">${card(filter)}</div>${statusSummary(base)}${decisionSummary(base)}`;
   if (!ideas.length && !S.loading.ideas) h += `<div class="span">${card(empty(tr("Belum ada data ide", "No idea data yet"), tr("Engine belum memproses file Content Ideas.", "The engine hasn't processed the Content Ideas files yet.")))}</div>`;
   else if (ideas.length && !list.length) h += `<div class="span">${card(empty(tr("Tidak ada ide", "No ideas"), tr("Tidak ada ide yang cocok dengan filter ini.", "No ideas match these filters.")))}</div>`;
   h += list.slice(0, f.limit).map(ideaCard).join("");
@@ -929,19 +1025,28 @@ function refLabel(r) {
 /** Published and reference links each get their own titled box, so they can't be mistaken for one another. */
 const linkBox = (kind, title, items) => `<div class="linkbox ${kind}"><span class="label-m">${esc(title)}</span><div class="flow">${items.map(([url, label]) =>
   `<a class="linkbtn" href="${esc(url)}" target="_blank" rel="noopener">${esc(label)} ↗</a>`).join("")}</div></div>`;
+const ideaSource = i => `<a class="src" href="${esc(i.sourceUrl)}" target="_blank" rel="noopener">${tr("Sumber: ", "Source: ")}${esc(i.source || "Sheet")} ↗</a>`;
 function ideaCard(i) {
   const k = cls(i.creator), d = decisionOf(i), ed = S.edits[i.id];
-  let h = `<div class="flow">${pill(Fmt.creatorShort(i.creator), "p-contS")}${pill(Fmt.decision(savedDecision(i)), "dc-" + savedDecision(i))}${pill(tr("Eksekusi: ", "Execution: ") + Fmt.ideaStatus(i.status), "st-" + (i.status || "PENDING"))}${i.format ? pill(i.format, "p-track") : ""}</div>`;
+  let h = `<div class="flow">${pill(Fmt.creatorShort(i.creator), "p-contS")}${pill(tr("Eksekusi: ", "Execution: ") + Fmt.ideaStatus(i.status), "st-" + (i.status || "PENDING"))}${i.format ? pill(i.format, "p-track") : ""}</div>`;
   h += `<div class="title-s">${esc(i.title)}</div>`;
   if (i.rubric) h += `<div class="body-s strong">${esc(i.rubric)}</div>`;
   h += `<div class="label-m c2">${tr("Diusulkan: ", "Proposed: ")}${esc(Fmt.ym(i.proposedYm, true))}${i.executedYm ? tr("  →  Tayang: ", "  →  Published: ") + esc(Fmt.ym(i.executedYm, true)) : ""}</div>`;
-  if (i.angle) h += `<div class="body-s c2 clamp4">${esc(TextNumbers(i.angle))}</div>`;
+  if (i.angle) h += `<div class="body-s c2">${esc(TextNumbers(i.angle))}</div>`;
   const n = bi(i.note);
   if (n) h += `<div class="body-s">${esc(n)}</div>`;
   const links = i.links || [], refs = (i.refs || []).filter(r => /^https?:\/\//i.test(r.url));
   if (links.length) h += linkBox("published", tr("Link tayang", "Published link"), links.map(l => [l.url, Fmt.platform(l.platform)]));
   if (refs.length) h += linkBox("reference", tr("Link referensi", "Reference link"), refs.map(r => [r.url, refLabel(r)]));
-  // decision
+  const gear = (i.gear || []).filter(Boolean);
+  if (gear.length) h += `<div class="linkbox gear"><span class="label-m">YouTube Shop Tag / Gear</span><ul class="gearlist">${gear.map(g => `<li>${esc(g)}</li>`).join("")}</ul></div>`;
+  // decision: once saved it is one line with "Change"; the buttons are only for ideas that still need one
+  if (d !== "PENDING" && !ed && !S.deciding[i.id]) {
+    h += `<div class="decbox"><div class="row"><span class="label-l">${tr("Keputusan Anda", "Your decision")}</span>${pill(Fmt.decision(d), "dc-" + d)}<span class="grow"></span><button class="btn text sm" data-act="change" data-id="${esc(i.id)}">${tr("Ubah", "Change")}</button></div>
+      ${i.decision.note ? `<div class="body-s">${esc(i.decision.note)}</div>` : ""}${i.decision.at ? `<span class="label-s cm">${tr("Diputuskan ", "Decided ")}${esc(Fmt.dateTime(i.decision.at))}</span>` : ""}</div>`;
+    if (i.sourceUrl) h += ideaSource(i);
+    return `<article class="card p16 ${k}" data-idea="${esc(i.id)}">${h}</article>`;
+  }
   let dec = `<div class="row"><span class="label-l grow">${tr("Keputusan Anda", "Your decision")}</span>${ed ? pill(tr("Belum dikirim", "Not sent yet"), "st-ADAPTED") : ""}</div>`;
   dec += `<div class="seg" role="group" aria-label="${tr("Keputusan", "Decision")}">${DECISIONS.map(s => `<button class="dc-${s}" data-act="decide" data-id="${esc(i.id)}" data-v="${s}" aria-pressed="${d === s}">${esc(Fmt.decision(s))}</button>`).join("")}</div>`;
   const noteVal = ed ? ed.note || "" : (i.decision && i.decision.note) || "";
@@ -951,7 +1056,7 @@ function ideaCard(i) {
   dec += `<div class="row">${meta.length ? `<span class="label-s cm grow">${esc(meta.join(" · "))}</span>` : `<span class="grow"></span>`}
     ${ed ? `<button class="btn text sm" data-act="undo" data-id="${esc(i.id)}">${tr("Urungkan", "Undo")}</button>` : d !== "PENDING" ? `<button class="btn text sm" data-act="decide" data-id="${esc(i.id)}" data-v="PENDING">${tr("Hapus keputusan", "Clear decision")}</button>` : ""}</div>`;
   h += `<div class="decbox">${dec}</div>`;
-  if (i.sourceUrl) h += `<a class="src" href="${esc(i.sourceUrl)}" target="_blank" rel="noopener">${tr("Sumber: ", "Source: ")}${esc(i.source || "Sheet")} ↗</a>`;
+  if (i.sourceUrl) h += ideaSource(i);
   return `<article class="card p16 ${k}" data-idea="${esc(i.id)}">${h}</article>`;
 }
 function renderSaveBar() {
@@ -961,7 +1066,7 @@ function renderSaveBar() {
   if (!n || !S.code) { bar.hidden = true; return; }
   bar.hidden = false;
   if (tags) {
-    bar.innerHTML = `<span class="label-l grow">${S.saving ? tr("Menyimpan ke sheet…", "Saving to the sheet…") : tr(`${n} tanda belum dikirim`, `${n} tag(s) not sent yet`)}</span>
+    bar.innerHTML = `<span class="label-l grow">${S.saving ? tr("Menyimpan ke sheet…", "Saving to the sheet…") : tr(`${n} tanda belum dikirim`, `${n} tag(s) not sent yet`)}<span class="body-s c2 block">${tr("Mengubah METRIC STATUS di Campaign Tracker", "Changes METRIC STATUS in the Campaign Tracker")}</span></span>
       <button class="btn text" data-act="tagdiscard" ${S.saving ? "disabled" : ""}>${tr("Batal", "Discard")}</button>
       <button class="btn" data-act="tagsave" ${S.saving ? "disabled" : ""}>${S.saving ? `<span class="spin"></span>` : ""}${tr("Kirim", "Send")}</button>`;
     return;
@@ -1039,7 +1144,7 @@ function render() {
     if (fm) { if (fm.url) S.url = fm.url.value; if (fm.code) S.code = fm.code.value; }
     view.innerHTML = setupScreen();
     if (fm) S.code = "";
-    renderSaveBar();
+    renderSaveBar(); renderSheet();
     return;
   }
   const r = route();
@@ -1057,6 +1162,7 @@ function render() {
   }
   const key = r.tab + (r.creator || "");
   if (key !== lastKey) { window.scrollTo(0, 0); lastKey = key; }
+  renderSheet();
   document.title = (r.creator ? Fmt.creator(r.creator) + " · " : "") + "DMG Dashboard";
   renderSaveBar();
 }
@@ -1072,34 +1178,36 @@ function toast(msg, ms = 4500) {
 /* ---------------- events ---------------- */
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-act]");
-  if (!b || b.tagName === "SELECT" || b.tagName === "TEXTAREA") return;
+  if (!b || ["SELECT", "TEXTAREA", "INPUT"].includes(b.tagName)) return;
   const act = b.dataset.act, v = b.dataset.v;
   switch (act) {
     case "lang": S.lang = v; LS.set("lang", v); render(); break;
     case "back": go("#/home"); break;
     case "refresh": manualRefresh(); break;
     case "rankp": { const k = route().creator; if (k) { S.rankP[k] = v; render(); } break; }
-    case "postp": case "postt": { const k = route().creator; if (k) { const f = S.postF[k]; if (act === "postp") f.platform = v; else f.type = v; f.limit = 30; render(); } break; }
     case "postmore": { const k = route().creator; if (k) { S.postF[k].limit += 30; render(); } break; }
     case "paid": e.preventDefault(); openPosts({ creator: v, status: "PAID", period: S.selectedYm || "ALL" }); break; // it sits inside the creator card's link
     case "allposts": openPosts({}); break;
-    case "poc": case "pos": case "pop": case "pot": case "poy":
-      S.poF[{ poc: "creator", pos: "status", pop: "platform", pot: "type", poy: "period" }[act]] = v; S.poF.page = 0; render(); break;
+    case "pot": setFilter("type", v); break;
+    case "sheet": S.sheet = v; S.allGadgets = false; renderSheet(); break;
+    case "closesheet": document.getElementById("sheet").close(); break;
+    case "allgadgets": S.allGadgets = !S.allGadgets; renderSheet(); break;
+    case "unfilter": { const k = b.dataset.k; setFilter(k, k === "gadgets" ? S.poF.gadgets.filter(g => g !== v) : "ALL"); break; }
+    case "clearfilters": // keeps the search words, content type and order
+      if (route().tab === "ideas") S.idF = { ...ID_DEFAULT }; else S.poF = { ...PO_DEFAULT, q: S.poF.q, sort: S.poF.sort, type: S.poF.type };
+      render(); break;
     case "popage": S.poF.page = +v; render(); document.getElementById("postresults").scrollIntoView(); break;
     case "poretry": S.poReq = {}; render(); break;
-    case "tag": setTag(b.dataset.id, v); render(); break;
     case "tagdiscard": S.tags = {}; LS.set("tags", S.tags); render(); break;
     case "tagsave": saveTags(); break;
     case "cmpc": S.cmpCreator = v; render(); break;
-    case "idc": S.idF.creator = v; S.idF.limit = 40; render(); break;
-    case "ids": S.idF.status = v; S.idF.limit = 40; render(); break;
-    case "idd": S.idF.decision = v; S.idF.limit = 40; render(); break;
+    case "change": S.deciding[b.dataset.id] = true; render(); break;
     case "idmore": S.idF.limit += 40; render(); break;
     case "decide": {
       setEdit(b.dataset.id, { decision: v === "PENDING" ? null : v });
       render(); break;
     }
-    case "undo": delete S.edits[b.dataset.id]; LS.set("edits", S.edits); render(); break;
+    case "undo": delete S.edits[b.dataset.id]; delete S.deciding[b.dataset.id]; LS.set("edits", S.edits); render(); break;
     case "discard": S.edits = {}; LS.set("edits", S.edits); render(); break;
     case "save": saveDecisions(); break;
     case "reloadlog": loadLog(); break;
@@ -1111,9 +1219,11 @@ document.addEventListener("change", e => {
   if (act === "month") { S.selectedYm = el.value; render(); loadMonth(el.value); }
   else if (act === "cmpa") { S.cmpA = el.value; render(); }
   else if (act === "cmpb") { S.cmpB = el.value; render(); }
-  else if (act === "pom") { S.poF.period = el.value || S.poF.period.slice(0, 4); S.poF.page = 0; render(); }
+  else if (act === "tag") { setTag(el.dataset.id, el.value); render(); }
+  else if (act === "postp" || act === "postt") { const f = S.postF[route().creator]; if (f) { f[act === "postp" ? "platform" : "type"] = el.value; f.limit = 30; render(); } }
+  else if (act === "pog") setFilter("gadgets", el.checked ? S.poF.gadgets.concat(el.value) : S.poF.gadgets.filter(g => g !== el.value));
+  else if (act && act.startsWith("f-")) setFilter(act.slice(2), el.value);
   else if (act === "pos-sort") { S.poF.sort = el.value; S.poF.page = 0; render(); }
-  else if (act === "idm") { S.idF.month = el.value; S.idF.limit = 40; render(); }
 });
 document.addEventListener("input", e => {
   const el = e.target;
@@ -1140,6 +1250,11 @@ document.addEventListener("submit", e => {
   const code = fm.code.value.trim().toUpperCase();
   connect(url, code);
 });
+{
+  const sheet = document.getElementById("sheet");
+  sheet.addEventListener("close", () => { S.sheet = null; });
+  sheet.addEventListener("click", e => { if (e.target === sheet) sheet.close(); }); // a tap outside the panel
+}
 addEventListener("hashchange", render);
 let wasNarrow = matchMedia("(max-width: 599px)").matches;
 addEventListener("resize", () => { const n = matchMedia("(max-width: 599px)").matches; if (n !== wasNarrow) { wasNarrow = n; render(); } });
@@ -1164,6 +1279,7 @@ function boot() {
     S.code = code;
   }
   if (S.index) S.selectedYm = pickMonth(S.index, null);
+  loadGadgets();
   render();
   if (S.code && S.url) { sync(); if (S.index && S.index.job && S.index.job.running) poll(); }
 }

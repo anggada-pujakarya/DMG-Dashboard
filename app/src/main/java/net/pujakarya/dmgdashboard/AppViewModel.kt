@@ -3,6 +3,7 @@ package net.pujakarya.dmgdashboard
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -17,26 +18,26 @@ import net.pujakarya.dmgdashboard.data.AppJson
 import net.pujakarya.dmgdashboard.data.DiskCache
 import net.pujakarya.dmgdashboard.data.EngineClient
 import net.pujakarya.dmgdashboard.data.EngineException
+import net.pujakarya.dmgdashboard.data.Gadgets
+import net.pujakarya.dmgdashboard.data.IdeaChange
 import net.pujakarya.dmgdashboard.data.IdeasResponse
 import net.pujakarya.dmgdashboard.data.IndexResponse
 import net.pujakarya.dmgdashboard.data.LibraryData
 import net.pujakarya.dmgdashboard.data.LogResponse
 import net.pujakarya.dmgdashboard.data.MonthData
+import net.pujakarya.dmgdashboard.data.Post
+import net.pujakarya.dmgdashboard.data.PostTag
 import net.pujakarya.dmgdashboard.data.Prefs
 import net.pujakarya.dmgdashboard.data.RefreshResponse
+import net.pujakarya.dmgdashboard.data.SetIdeasRequest
+import net.pujakarya.dmgdashboard.data.SetIdeasResponse
+import net.pujakarya.dmgdashboard.data.SetPostTagsRequest
+import net.pujakarya.dmgdashboard.data.SetPostTagsResponse
 import net.pujakarya.dmgdashboard.data.StatusResponse
 import net.pujakarya.dmgdashboard.data.UpdateInfo
 import net.pujakarya.dmgdashboard.data.Updater
-import net.pujakarya.dmgdashboard.data.IdeaChange
-import net.pujakarya.dmgdashboard.data.SetIdeasRequest
-import net.pujakarya.dmgdashboard.data.SetIdeasResponse
-import net.pujakarya.dmgdashboard.data.Post
-import net.pujakarya.dmgdashboard.data.PostTag
-import net.pujakarya.dmgdashboard.data.SetPostTagsRequest
-import net.pujakarya.dmgdashboard.data.SetPostTagsResponse
 import net.pujakarya.dmgdashboard.data.postRaw
 import net.pujakarya.dmgdashboard.ui.Lang
-import java.io.File
 
 enum class Tab { HOME, POSTS, COMPARE, IDEAS, SETTINGS }
 
@@ -50,6 +51,7 @@ data class PostFilter(
     val platform: String = "ALL",
     val type: String = "ALL",
     val period: String = "ALL",
+    val gadgets: Set<String> = emptySet(), // GadgetRule keys; a post matches when it has any of them
     val sort: String = "DATE",
     val query: String = "",
     val opened: Int = 0, // goes up when the filters are set from another screen, so the search box resets
@@ -133,6 +135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var lastIndexFetch = 0L
 
     init {
+        Gadgets.load(app)
         val url = prefs.engineUrl
         val code = prefs.accessCode
         val lang = if (prefs.langEn) Lang.EN else Lang.ID

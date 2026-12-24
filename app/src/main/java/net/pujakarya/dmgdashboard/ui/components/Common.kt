@@ -33,11 +33,13 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,10 +47,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import net.pujakarya.dmgdashboard.ui.Lang
 import net.pujakarya.dmgdashboard.ui.LocalLang
 import net.pujakarya.dmgdashboard.ui.theme.Neutral
@@ -56,6 +62,45 @@ import net.pujakarya.dmgdashboard.ui.theme.Numeric
 import net.pujakarya.dmgdashboard.ui.theme.StatusColors
 
 val CardShape = RoundedCornerShape(18.dp)
+
+/**
+ * Makes text tappable without cutting it: the rounded tap area reaches a little past the content on every side,
+ * while the content keeps its place in the layout. (Clipping the text itself to rounded corners shaves its letters.)
+ */
+fun Modifier.tapArea(label: String? = null, onClick: () -> Unit): Modifier = this
+    .layout { measurable, constraints ->
+        val h = 10.dp.roundToPx()
+        val v = 6.dp.roundToPx()
+        val p = measurable.measure(constraints.offset(h * 2, v * 2))
+        layout(p.width - h * 2, p.height - v * 2) { p.place(-h, -v) }
+    }
+    .clip(RoundedCornerShape(10.dp))
+    .clickable(onClickLabel = label, onClick = onClick)
+    .padding(horizontal = 10.dp, vertical = 6.dp)
+
+/**
+ * Text for narrow places (table cells, tab labels, metric values). It may wrap between words, but when a single word or
+ * number is wider than the space, the text gets a little smaller instead of being cut or split inside the word.
+ */
+@Composable
+fun FitText(text: String, modifier: Modifier = Modifier, style: TextStyle = LocalTextStyle.current, color: Color = Color.Unspecified, fontWeight: FontWeight? = null, textAlign: TextAlign? = null) {
+    var scale by remember(text, style) { mutableFloatStateOf(1f) }
+    Text(
+        text, modifier = modifier, style = style, color = color, fontWeight = fontWeight, textAlign = textAlign, fontSize = style.fontSize * scale,
+        onTextLayout = { if (scale > 0.6f && it.splitsWord()) scale *= 0.94f },
+    )
+}
+
+private fun TextLayoutResult.splitsWord(): Boolean {
+    val t = layoutInput.text.text
+    return (0 until lineCount - 1).any { i -> getLineEnd(i).let { it in 1 until t.length && !t[it - 1].isWhitespace() && !t[it].isWhitespace() && t[it - 1] !in "-/·&" } }
+}
+
+/** Text that opens something, lined up with the text around it. */
+@Composable
+fun TextLink(text: String, color: Color, style: TextStyle = MaterialTheme.typography.labelLarge, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Text(text, style = style, color = color, modifier = modifier.tapArea(onClick = onClick).padding(vertical = 6.dp))
+}
 
 @Composable
 fun SectionCard(
@@ -96,7 +141,7 @@ fun Pill(text: String, bg: Color, fg: Color, modifier: Modifier = Modifier) {
             .background(bg)
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
-        Text(text, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1)
+        Text(text, style = MaterialTheme.typography.labelMedium, color = fg)
     }
 }
 
@@ -122,9 +167,9 @@ fun PaidPill(paid: Boolean) {
 @Composable
 fun KpiTile(label: String, value: String, modifier: Modifier = Modifier, hint: String? = null, valueColor: Color = Neutral.Text) {
     Column(modifier.widthIn(min = 120.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(value, style = Numeric.merge(MaterialTheme.typography.titleLarge), color = valueColor, maxLines = 1)
-        if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted, maxLines = 2)
+        FitText(label, style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary)
+        FitText(value, style = Numeric.merge(MaterialTheme.typography.titleLarge), color = valueColor)
+        if (hint != null) FitText(hint, style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted)
     }
 }
 
@@ -140,7 +185,7 @@ fun KpiFlow(items: List<Triple<String, String, String?>>, valueColor: Color = Ne
 val ErOrganicColor = Color(0xFF16A34A)  // bright "stock up" green
 val ErPaidColor = Color(0xFF991B1B)     // dark red
 
-/** One row, three equal columns: Average ER | Organic avg ER (green) | Paid Boost avg ER (dark red). Never wraps.
+/** One row, three equal columns: Average ER | Organic avg ER (green) | Paid Boost avg ER (dark red).  Text wraps rather than being cut.
  * onPaid makes the Paid Boost column open the paid posts. */
 @Composable
 fun ErRow(avgEr: Double?, organicEr: Double?, paidEr: Double?, paidPosts: Int, valueColor: Color = Neutral.Text, onPaid: (() -> Unit)? = null) {
@@ -148,9 +193,9 @@ fun ErRow(avgEr: Double?, organicEr: Double?, paidEr: Double?, paidPosts: Int, v
     @Composable
     fun cell(mod: Modifier, label: String, value: String, color: Color, hint: String?, hintColor: Color = Neutral.TextMuted) {
         Column(mod, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, maxLines = 2)
-            Text(value, style = Numeric.merge(MaterialTheme.typography.titleLarge), color = color, maxLines = 1)
-            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = hintColor, maxLines = 1)
+            FitText(label, style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary)
+            FitText(value, style = Numeric.merge(MaterialTheme.typography.titleLarge), color = color)
+            if (hint != null) FitText(hint, style = MaterialTheme.typography.bodySmall, color = hintColor)
         }
     }
     val open = onPaid?.takeIf { paidPosts > 0 }
@@ -159,7 +204,7 @@ fun ErRow(avgEr: Double?, organicEr: Double?, paidEr: Double?, paidPosts: Int, v
         cell(Modifier.weight(1f), t("Rata-rata ER", "Average ER"), net.pujakarya.dmgdashboard.ui.Fmt.pct(avgEr, lang), valueColor, t("organik + paid", "organic + paid"))
         cell(Modifier.weight(1f), t("ER Organik", "Organic avg ER"), net.pujakarya.dmgdashboard.ui.Fmt.pct(organicEr, lang), ErOrganicColor, null)
         cell(
-            Modifier.weight(1f).then(if (open != null) Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = t("Lihat konten Paid Boost", "See the Paid Boost posts"), onClick = open) else Modifier),
+            Modifier.weight(1f).then(if (open != null) Modifier.tapArea(t("Lihat konten Paid Boost", "See the Paid Boost posts"), open) else Modifier),
             t("ER Paid Boost", "Paid Boost avg ER"), if (paidPosts > 0) net.pujakarya.dmgdashboard.ui.Fmt.pct(paidEr, lang) else "-", ErPaidColor, "$paidPosts " + t("konten paid", "paid posts") + if (open != null) " ›" else "",
             if (open != null) ErPaidColor else Neutral.TextMuted,
         )
@@ -218,7 +263,7 @@ fun LangToggle(lang: Lang, onChange: (Lang) -> Unit) {
                     .clickable { onChange(l) }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Text(label, style = MaterialTheme.typography.labelMedium, color = if (selected) Color.White else Neutral.TextSecondary)
+                FitText(label, style = MaterialTheme.typography.labelMedium, color = if (selected) Color.White else Neutral.TextSecondary)
             }
         }
     }
@@ -241,7 +286,7 @@ fun <T> DropdownPill(
             contentPadding = PaddingValues(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             border = BorderStroke(1.dp, Neutral.Border),
         ) {
-            Text(label, style = MaterialTheme.typography.labelLarge, color = Neutral.Text, maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelLarge, color = Neutral.Text)
             Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = Neutral.TextSecondary)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -284,8 +329,9 @@ fun CollapsibleCard(title: String, subtitle: String?, content: @Composable Colum
     var open by androidx.compose.runtime.saveable.rememberSaveable(title) { mutableStateOf(false) }
     SectionCard {
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { open = !open },
+            Modifier.fillMaxWidth().tapArea { open = !open },
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, color = Neutral.Text)

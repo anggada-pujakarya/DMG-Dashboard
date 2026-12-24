@@ -16,19 +16,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,18 +56,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.pujakarya.dmgdashboard.AppViewModel
 import net.pujakarya.dmgdashboard.PostFilter
 import net.pujakarya.dmgdashboard.UiState
 import net.pujakarya.dmgdashboard.data.Creators
+import net.pujakarya.dmgdashboard.data.Gadgets
 import net.pujakarya.dmgdashboard.data.Platforms
 import net.pujakarya.dmgdashboard.data.Post
 import net.pujakarya.dmgdashboard.data.PostTag
@@ -69,15 +84,18 @@ import net.pujakarya.dmgdashboard.ui.Fmt
 import net.pujakarya.dmgdashboard.ui.Lang
 import net.pujakarya.dmgdashboard.ui.Links
 import net.pujakarya.dmgdashboard.ui.LocalLang
+import net.pujakarya.dmgdashboard.ui.components.ActiveFilter
+import net.pujakarya.dmgdashboard.ui.components.ActiveFilters
+import net.pujakarya.dmgdashboard.ui.components.ChoiceField
 import net.pujakarya.dmgdashboard.ui.components.DropdownPill
 import net.pujakarya.dmgdashboard.ui.components.EmptyState
+import net.pujakarya.dmgdashboard.ui.components.FilterButton
+import net.pujakarya.dmgdashboard.ui.components.FilterSheet
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
-import net.pujakarya.dmgdashboard.ui.components.PaidPill
 import net.pujakarya.dmgdashboard.ui.components.Pill
 import net.pujakarya.dmgdashboard.ui.components.ScreenHeader
 import net.pujakarya.dmgdashboard.ui.components.SectionCard
-import net.pujakarya.dmgdashboard.ui.components.SectionTitle
-import net.pujakarya.dmgdashboard.ui.theme.DedyPalette
+import net.pujakarya.dmgdashboard.ui.components.TextLink
 import net.pujakarya.dmgdashboard.ui.theme.Neutral
 import net.pujakarya.dmgdashboard.ui.theme.StatusColors
 import net.pujakarya.dmgdashboard.ui.theme.paletteFor
@@ -102,13 +120,16 @@ private enum class PostSort(val id: String, val en: String, val metric: (Post) -
 }
 
 /** Every filter except the content type, so the type counts always match the list below them. */
-private fun PostFilter.accepts(p: Post, words: List<String>): Boolean {
+private fun PostFilter.accepts(p: Post, words: List<String>, anyGadget: Boolean = false): Boolean {
     if (period != "ALL" && !p.id.startsWith(period)) return false
     if (creator != "ALL" && p.creator != creator) return false
     if (status != "ALL" && (status == "PAID") != p.paid) return false
     if (platform != "ALL" && p.platform != platform) return false
+    if (!anyGadget && gadgets.isNotEmpty() && Gadgets.of(p).none { it in gadgets }) return false
     return words.all { p.desc.contains(it, ignoreCase = true) || p.collab?.contains(it, ignoreCase = true) == true }
 }
+
+private fun PostFilter.acceptsType(p: Post): Boolean = if (type == "ALL") p.type != "STORY" else p.type == type
 
 /** Search published posts and tag them Organic / Paid Boost. Tags are written to the Campaign Tracker. */
 @Composable
@@ -124,13 +145,13 @@ fun PostsScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
     val scope = rememberCoroutineScope()
     val sort = PostSort.entries.firstOrNull { it.name == f.sort } ?: PostSort.DATE
     val data = sources.mapNotNull { state.sourcePosts(it) }
-    val inScope = remember(data, f) {
-        val words = f.query.split(Regex("\\s+")).filter { it.isNotBlank() }
-        data.flatten().filter { f.accepts(it, words) }
-    }
+    // Reads the gadgets of every post ahead of time, so opening the filter never waits for it.
+    LaunchedEffect(data) { withContext(Dispatchers.Default) { data.forEach { list -> list.forEach(Gadgets::of) } } }
+    val words = remember(f.query) { f.query.split(Regex("\\s+")).filter { it.isNotBlank() } }
+    val inScope = remember(data, f) { data.flatten().filter { f.accepts(it, words) } }
     val found = remember(inScope, f.type, sort) {
         // highest first; posts without that number go last, then newest first
-        inScope.filter { if (f.type == "ALL") it.type != "STORY" else it.type == f.type }
+        inScope.filter { f.acceptsType(it) }
             .sortedWith(compareByDescending<Post> { sort.metric(it) ?: -1.0 }.thenByDescending { it.date ?: "" })
     }
     val loading = sources.any { it in state.compareLoading }
@@ -138,21 +159,44 @@ fun PostsScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
     val counts = remember(inScope, missing, f, state.index) {
         when {
             missing.isEmpty() -> inScope.groupingBy { it.type }.eachCount()
-            f.period.length != 6 && f.status == "ALL" && f.platform == "ALL" && f.query.isBlank() -> state.index?.typeCounts(f.period, f.creator)
+            f.period.length != 6 && f.status == "ALL" && f.platform == "ALL" && f.gadgets.isEmpty() && f.query.isBlank() -> state.index?.typeCounts(f.period, f.creator)
             else -> null
         }
     }
     val pages = maxOf(1, (found.size + PAGE_SIZE - 1) / PAGE_SIZE)
     val current = page.coerceIn(0, pages - 1)
     val shown = found.drop(current * PAGE_SIZE).take(PAGE_SIZE)
-    val pal = if (f.creator == Creators.ANYA) paletteFor(Creators.ANYA) else DedyPalette
     val set = { next: PostFilter -> page = 0; vm.setPostFilter(next) }
-    val allMonths = tr("Semua bulan", "All months")
+    val clear = { set(f.copy(creator = "ALL", status = "ALL", platform = "ALL", period = "ALL", gadgets = emptySet())) }
+    var sheet by rememberSaveable { mutableStateOf(false) }
+    val periodLabel = when {
+        f.period.length == 6 -> Fmt.ym(f.period, lang)
+        f.period != "ALL" -> tr("Tahun ", "Year ") + f.period
+        else -> state.index?.months?.minOfOrNull { it.ym }?.let { tr("Sejak ", "Since ") + Fmt.ym(it, lang) } ?: tr("Sepanjang waktu", "Lifetime")
+    }
+    val organic = tr("Organik", "Organic")
+    val on = buildList {
+        if (f.period != "ALL") add(ActiveFilter(periodLabel) { set(f.copy(period = "ALL")) })
+        if (f.creator != "ALL") add(ActiveFilter(Fmt.creator(f.creator)) { set(f.copy(creator = "ALL")) })
+        if (f.status != "ALL") add(ActiveFilter(if (f.status == "PAID") "Paid Boost" else organic) { set(f.copy(status = "ALL")) })
+        if (f.platform != "ALL") add(ActiveFilter(Fmt.platform(f.platform)) { set(f.copy(platform = "ALL")) })
+        f.gadgets.forEach { g -> add(ActiveFilter(gadgetLabel(g, lang)) { set(f.copy(gadgets = f.gadgets - g)) }) }
+    }
+
+    if (sheet) {
+        FilterSheet(tr("Lihat ${found.size} konten", "Show ${found.size} posts"), clear, { sheet = false }) {
+            PostFilterFields(state, f, set)
+            val gadgetCounts = remember(data, f) {
+                data.flatten().filter { f.accepts(it, words, anyGadget = true) && f.acceptsType(it) }.flatMap(Gadgets::of).groupingBy { it }.eachCount()
+            }
+            GadgetChoices(gadgetCounts, f.gadgets) { set(f.copy(gadgets = it)) }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             title = tr("Konten Tayang", "Published Posts"),
-            subtitle = tr("Jumlah per jenis, peringkat, dan tanda Organik / Paid Boost", "Counts by type, rankings, and Organic / Paid Boost tags"),
+            subtitle = tr("Cari, saring, dan urutkan semua konten", "Search, filter and sort every post"),
             lang = lang,
             onLang = vm::setLang,
         )
@@ -164,25 +208,6 @@ fun PostsScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item(key = "types", span = { GridItemSpan(maxLineSpan) }) {
-                val isMonth = f.period.length == 6
-                SectionCard {
-                    SectionTitle(
-                        tr("Jumlah konten per jenis", "Published content by type"),
-                        when {
-                            isMonth -> Fmt.ym(f.period, lang)
-                            f.period != "ALL" -> tr("Tahun ", "Year ") + f.period
-                            else -> state.index?.months?.minOfOrNull { it.ym }?.let { tr("Sejak ", "Since ") + Fmt.ym(it, lang) }
-                        },
-                    )
-                    ChipRow(listOf("ALL" to tr("Sepanjang waktu", "Lifetime")) + state.index?.years.orEmpty().map { it to it }, f.period, DedyPalette) { set(f.copy(period = it)) }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = if (expanded) 8 else 3) {
-                        val types = PostTypes.filter { (counts?.get(it) ?: 0) > 0 || it == f.type } + "STORY"
-                        TypeTile(tr("Semua (di luar Story)", "All (excl. Stories)"), counts?.withoutStories(), f.type == "ALL", Modifier.weight(1f)) { set(f.copy(type = "ALL")) }
-                        types.forEach { t -> TypeTile(Fmt.type(t, lang), counts?.let { it[t] ?: 0 }, f.type == t, Modifier.weight(1f)) { set(f.copy(type = t)) } }
-                    }
-                }
-            }
             item(key = "filter", span = { GridItemSpan(maxLineSpan) }) {
                 val focus = LocalFocusManager.current
                 SectionCard {
@@ -192,7 +217,7 @@ fun PostsScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         shape = RoundedCornerShape(50),
-                        placeholder = { Text(tr("Cari kata di deskripsi konten…", "Search words in post descriptions…"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text(tr("Cari konten…", "Search posts…")) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = {
                             if (query.isNotEmpty()) IconButton(onClick = { query = ""; set(f.copy(query = "")) }) {
@@ -202,43 +227,36 @@ fun PostsScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
                     )
-                    ChipRow(listOf("ALL" to tr("Semua kreator", "All creators"), Creators.DEDY to "Dedy Irvan", Creators.ANYA to "Anya"), f.creator, pal) { set(f.copy(creator = it)) }
-                    ChipRow(listOf("ALL" to tr("Organik & Paid", "Organic & Paid"), "ORGANIC" to tr("Organik", "Organic"), "PAID" to "Paid Boost"), f.status, pal) { set(f.copy(status = it)) }
-                    ChipRow(listOf("ALL" to tr("Semua platform", "All platforms")) + (Platforms.own + "PARTNER").map { it to Fmt.platform(it) }, f.platform, pal) { set(f.copy(platform = it)) }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("Urutkan: ", "Sort by: "), style = MaterialTheme.typography.labelLarge, color = Neutral.TextSecondary)
-                            DropdownPill(
-                                label = tr(sort.id, sort.en),
-                                options = PostSort.entries.toList(),
-                                optionLabel = { if (lang == Lang.EN) it.en else it.id },
-                                onSelect = { set(f.copy(sort = it.name)) },
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("Bulan: ", "Month: "), style = MaterialTheme.typography.labelLarge, color = Neutral.TextSecondary)
-                            DropdownPill(
-                                label = if (f.period.length == 6) Fmt.ym(f.period, lang) else allMonths,
-                                options = listOf("") + state.index?.months.orEmpty().map { it.ym }.filter { f.period == "ALL" || it.startsWith(f.period.take(4)) },
-                                optionLabel = { if (it.isEmpty()) allMonths else Fmt.ym(it, lang) },
-                                onSelect = { set(f.copy(period = it.ifEmpty { f.period.take(4) })) },
-                            )
-                        }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FilterButton(on.size) { focus.clearFocus(); sheet = true }
+                        DropdownPill(
+                            label = tr(sort.id, sort.en),
+                            options = PostSort.entries.toList(),
+                            optionLabel = { if (lang == Lang.EN) it.en else it.id },
+                            onSelect = { set(f.copy(sort = it.name)) },
+                        )
                     }
+                    ActiveFilters(on, clear)
                     if (sort == PostSort.SAVES || sort == PostSort.SHARES) {
                         NoteBanner(tr("Sebagian besar konten YouTube tidak punya data saves dan share, jadi muncul di urutan akhir.", "Most YouTube posts have no saves or shares data, so they come last."))
                     }
-                    NoteBanner(
-                        tr(
-                            "Pilih Organik atau Paid Boost di kartu konten, lalu ketuk Simpan. Pilihan ini mengubah kolom METRIC STATUS di Campaign Tracker, dan rata-rata ER langsung dihitung ulang.",
-                            "Choose Organic or Paid Boost on a post, then tap Save. This changes the METRIC STATUS column in the Campaign Tracker, and the average ER is recalculated right away.",
-                        ),
-                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        TypeTab(tr("Semua", "All"), counts?.withoutStories(), f.type == "ALL") { set(f.copy(type = "ALL")) }
+                        (PostTypes.filter { (counts?.get(it) ?: 0) > 0 || it == f.type } + "STORY").forEach { t ->
+                            TypeTab(Fmt.type(t, lang), counts?.let { it[t] ?: 0 }, f.type == t) { set(f.copy(type = t)) }
+                        }
+                    }
                 }
             }
             item(key = "count", span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(tr("${found.size} konten ditemukan", "${found.size} posts found"), style = MaterialTheme.typography.labelLarge, color = Neutral.TextSecondary)
+                    Column {
+                        Text(tr("${found.size} konten", "${found.size} posts") + " · " + periodLabel, style = MaterialTheme.typography.labelLarge, color = Neutral.TextSecondary)
+                        if (found.isNotEmpty()) Text(
+                            tr("Label Organik / Paid Boost di kartu bisa diketuk untuk mengubahnya.", "Tap the Organic / Paid Boost label on a post to change it."),
+                            style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted,
+                        )
+                    }
                     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     else if (missing.isNotEmpty()) {
                         NoteBanner(tr("Belum bisa dimuat: ", "Couldn't load: ") + missing.joinToString { if (it.length == 4) it else Fmt.ym(it, lang) }, warn = true)
@@ -251,7 +269,7 @@ fun PostsScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
                     SectionCard {
                         EmptyState(
                             tr("Tidak ada konten", "No posts"),
-                            if (f.period != "ALL") tr("Coba kata lain, atau pilih \"Sepanjang waktu\".", "Try another word, or choose \"Lifetime\".")
+                            if (f.period != "ALL") tr("Coba kata lain, atau hapus filter periode.", "Try another word, or remove the period filter.")
                             else tr("Tidak ada konten yang cocok dengan pencarian ini.", "No posts match this search."),
                         )
                     }
@@ -262,7 +280,7 @@ fun PostsScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
             }
             if (pages > 1) {
                 item(key = "pages", span = { GridItemSpan(maxLineSpan) }) {
-                    val turn = { to: Int -> page = to; scope.launch { grid.scrollToItem(2) }; Unit } // back to the top of the list
+                    val turn = { to: Int -> page = to; scope.launch { grid.scrollToItem(1) }; Unit } // back to the top of the list
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { turn(current - 1) }, enabled = current > 0) { Text(tr("Sebelumnya", "Previous")) }
                         val from = current * PAGE_SIZE
@@ -282,11 +300,14 @@ fun PostsScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    if (state.savingTags) tr("Menyimpan ke sheet…", "Saving to the sheet…")
-                    else tr("${state.postTags.size} tanda belum disimpan", "${state.postTags.size} unsaved tag(s)"),
-                    style = MaterialTheme.typography.labelLarge, color = Neutral.Text, modifier = Modifier.weight(1f),
-                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (state.savingTags) tr("Menyimpan ke sheet…", "Saving to the sheet…")
+                        else tr("${state.postTags.size} tanda belum disimpan", "${state.postTags.size} unsaved tag(s)"),
+                        style = MaterialTheme.typography.labelLarge, color = Neutral.Text,
+                    )
+                    Text(tr("Mengubah METRIC STATUS di Campaign Tracker", "Changes METRIC STATUS in the Campaign Tracker"), style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary)
+                }
                 TextButton(onClick = vm::discardPostTags, enabled = !state.savingTags) { Text(tr("Batal", "Discard")) }
                 Button(onClick = vm::savePostTags, enabled = !state.savingTags) { Text(tr("Simpan ke sheet", "Save to sheet")) }
             }
@@ -294,16 +315,104 @@ fun PostsScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
     }
 }
 
+private fun gadgetLabel(key: String, lang: Lang): String = Gadgets.rule(key)?.let { if (lang == Lang.EN) it.en else it.id } ?: key
+
+/** Period, creator, platform and Organic/Paid, two per row. */
 @Composable
-private fun TypeTile(label: String, count: Int?, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
-    val color = if (selected) DedyPalette.strong else Neutral.Text
-    Column(
-        modifier.clip(shape).background(if (selected) DedyPalette.container else Color.White).border(1.dp, if (selected) DedyPalette.strong else Neutral.Border, shape)
-            .selectable(selected = selected, onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        Text(count?.let { Fmt.num(it.toDouble(), LocalLang.current) } ?: "…", style = MaterialTheme.typography.titleLarge, color = color)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = if (selected) color else Neutral.TextSecondary)
+private fun PostFilterFields(state: UiState, f: PostFilter, set: (PostFilter) -> Unit) {
+    val lang = LocalLang.current
+    val year = tr("Tahun ", "Year ")
+    val pair: @Composable (@Composable (Modifier) -> Unit, @Composable (Modifier) -> Unit) -> Unit = { a, b ->
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) { a(Modifier.weight(1f)); b(Modifier.weight(1f)) }
+    }
+    pair(
+        { m ->
+            val periods = listOf("ALL" to tr("Sepanjang waktu", "Lifetime")) + state.index?.years.orEmpty().map { it to year + it } + state.index?.months.orEmpty().map { it.ym to Fmt.ym(it.ym, lang) }
+            ChoiceField(tr("Periode", "Period"), f.period, periods, m) { set(f.copy(period = it)) }
+        },
+        { m -> ChoiceField(tr("Kreator", "Creator"), f.creator, listOf("ALL" to tr("Semua kreator", "All creators")) + Creators.all.map { it to Fmt.creator(it) }, m) { set(f.copy(creator = it)) } },
+    )
+    pair(
+        { m -> ChoiceField("Platform", f.platform, listOf("ALL" to tr("Semua platform", "All platforms")) + (Platforms.own + "PARTNER").map { it to Fmt.platform(it) }, m) { set(f.copy(platform = it)) } },
+        { m ->
+            val kinds = listOf("ALL" to tr("Organik & Paid", "Organic & Paid"), "ORGANIC" to tr("Organik", "Organic"), "PAID" to "Paid Boost")
+            ChoiceField(tr("Organik / Paid", "Organic / Paid"), f.status, kinds, m) { set(f.copy(status = it)) }
+        },
+    )
+}
+
+private const val GADGETS_SHORT = 8
+
+/** Gadget checklist, most discussed first. A category without posts only shows while it is ticked. */
+@Composable
+private fun GadgetChoices(counts: Map<String, Int>, selected: Set<String>, onChange: (Set<String>) -> Unit) {
+    val lang = LocalLang.current
+    if (Gadgets.rules.isEmpty()) return
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    val all = Gadgets.rules.filter { (counts[it.key] ?: 0) > 0 || it.key in selected }.sortedByDescending { counts[it.key] ?: 0 }
+    val shown = if (showAll) all else all.filterIndexed { i, r -> i < GADGETS_SHORT || r.key in selected }
+    Column {
+        Text(tr("Gadget yang dibahas", "Gadget discussed"), style = MaterialTheme.typography.labelLarge, color = Neutral.Text)
+        Text(
+            tr("Bisa pilih lebih dari satu. Dibaca dari deskripsi di Campaign Tracker.", "You can pick more than one. Read from the descriptions in the Campaign Tracker."),
+            style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary,
+        )
+        shown.forEach { r ->
+            val checked = r.key in selected
+            Row(
+                Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox) { onChange(if (it) selected + r.key else selected - r.key) }.padding(vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Checkbox(checked = checked, onCheckedChange = null)
+                Text(gadgetLabel(r.key, lang), style = MaterialTheme.typography.bodyMedium, color = Neutral.Text, modifier = Modifier.weight(1f))
+                Text(Fmt.num((counts[r.key] ?: 0).toDouble(), lang), style = MaterialTheme.typography.bodyMedium, color = Neutral.TextMuted)
+            }
+        }
+        if (all.isEmpty()) Text(tr("Tidak ada gadget pada konten ini.", "No gadgets in these posts."), style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted, modifier = Modifier.padding(top = 8.dp))
+        val more = all.size - shown.size
+        if (more > 0 || showAll) {
+            TextLink(if (showAll) tr("Tampilkan lebih sedikit", "Show fewer") else tr("Tampilkan $more gadget lainnya", "Show $more more gadgets"), MaterialTheme.colorScheme.primary) { showAll = !showAll }
+        }
+    }
+}
+
+/** One content type with its count; the chosen one is underlined. */
+@Composable
+private fun TypeTab(label: String, count: Int?, selected: Boolean, onClick: () -> Unit) {
+    val line = MaterialTheme.colorScheme.primary
+    Text(
+        buildAnnotatedString {
+            append("$label ")
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(count?.let { Fmt.num(it.toDouble(), LocalLang.current) } ?: "…") }
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = if (selected) FontWeight.SemiBold else null,
+        color = if (selected) line else Neutral.TextSecondary,
+        modifier = Modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .drawBehind { if (selected) drawRect(line, topLeft = Offset(0f, size.height - 2.dp.toPx()), size = Size(size.width, 2.dp.toPx())) }
+            .padding(vertical = 10.dp),
+    )
+}
+
+/** The Organic / Paid Boost label of a post. Tapping it offers the other one. */
+@Composable
+private fun TagPill(status: String, enabled: Boolean, onTag: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val organic = tr("Organik", "Organic")
+    val fg = if (status == "PAID") StatusColors.PaidFg else StatusColors.OrganicFg
+    Box {
+        Row(
+            Modifier.clip(RoundedCornerShape(50)).background(if (status == "PAID") StatusColors.PaidBg else StatusColors.OrganicBg)
+                .clickable(enabled = enabled, onClickLabel = tr("Ubah tanda", "Change the tag")) { open = true }
+                .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(if (status == "PAID") "Paid Boost" else organic, style = MaterialTheme.typography.labelMedium, color = fg)
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = fg, modifier = Modifier.size(20.dp))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            listOf("ORGANIC" to organic, "PAID" to "Paid Boost").forEach { (v, l) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; onTag(v) }) }
+        }
     }
 }
 
@@ -316,11 +425,17 @@ private fun TagCard(p: Post, sort: PostSort, edit: PostTag?, enabled: Boolean, o
     SectionCard(padding = 16.dp, container = pal.container, border = pal.containerStrong) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Pill(Fmt.creatorShort(p.creator), pal.containerStrong, pal.onContainer)
-            PaidPill(p.paid)
-            Pill(Fmt.platform(p.platform) + " · " + Fmt.type(p.type, lang), Neutral.Track, Neutral.TextSecondary)
-            Pill(Fmt.date(p.date, lang), Neutral.Track, Neutral.TextSecondary)
+            TagPill(shown, enabled, onTag)
+            if (edit != null) Pill(tr("Belum disimpan", "Unsaved"), StatusColors.AdaptedBg, StatusColors.AdaptedFg)
         }
-        Text(p.desc.ifBlank { "-" }, style = MaterialTheme.typography.bodyMedium, color = Neutral.Text, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        Text(
+            listOf(Fmt.date(p.date, lang), Fmt.platform(p.platform), Fmt.type(p.type, lang)).joinToString(" · "),
+            style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary,
+        )
+        Text(p.desc.ifBlank { "-" }, style = MaterialTheme.typography.bodyMedium, color = Neutral.Text)
+        Gadgets.of(p).takeIf { it.isNotEmpty() }?.let { keys ->
+            Text(keys.joinToString(" · ") { gadgetLabel(it, lang) }, style = MaterialTheme.typography.labelMedium, color = pal.strong)
+        }
         p.collab?.let { Text(tr("Kolaborasi: ", "Collab: ") + it, style = MaterialTheme.typography.labelSmall, color = Neutral.TextMuted) }
         when {
             p.type == "STORY" -> Text(tr("Story · metrik tidak dihitung (-)", "Story · metrics not tracked (-)"), style = MaterialTheme.typography.labelSmall, color = Neutral.TextSecondary)
@@ -335,27 +450,6 @@ private fun TagCard(p: Post, sort: PostSort, edit: PostTag?, enabled: Boolean, o
                 MiniMetric("ER", Fmt.pct(p.er, lang), sort == PostSort.ER)
             }
         }
-        p.link?.let { link ->
-            TextButton(onClick = { Links.openUrl(ctx, link) }, contentPadding = PaddingValues(0.dp)) { Text(tr("Lihat konten ↗", "View post ↗"), color = pal.strong) }
-        }
-        HorizontalDivider(color = Neutral.Border)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Konten ini", "This post is"), style = MaterialTheme.typography.labelLarge, color = Neutral.Text, modifier = Modifier.weight(1f))
-            if (edit != null) Pill(tr("Belum disimpan", "Unsaved"), StatusColors.AdaptedBg, StatusColors.AdaptedFg)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TagButton(tr("Organik", "Organic"), shown == "ORGANIC", StatusColors.OrganicFg, enabled, Modifier.weight(1f)) { onTag("ORGANIC") }
-            TagButton("Paid Boost", shown == "PAID", StatusColors.PaidFg, enabled, Modifier.weight(1f)) { onTag("PAID") }
-        }
+        p.link?.let { link -> TextLink(tr("Lihat konten ↗", "View post ↗"), pal.strong) { Links.openUrl(ctx, link) } }
     }
-}
-
-@Composable
-private fun TagButton(label: String, selected: Boolean, color: Color, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
-    Box(
-        modifier.clip(shape).background(if (selected) color else Color.White).border(1.dp, if (selected) color else Neutral.Border, shape)
-            .clickable(enabled = enabled, onClick = onClick).padding(vertical = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) { Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) Color.White else Neutral.TextSecondary) }
 }

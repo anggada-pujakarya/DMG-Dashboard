@@ -18,7 +18,7 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.5.1';
+var ENGINE_VERSION = '1.6.0';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -662,6 +662,7 @@ function mapIdeaHeader_(row) {
     else if (/RATIONALE/.test(n)) set('rationale', i);
     else if (/CATATAN|NOTES/.test(n)) set('notes', i);
     else if (/REFEREN/.test(n)) set('reference', i);
+    else if (/SHOP TAG|TAG SHOP|\bGEAR\b/.test(n)) set('gear', i);
   }
   return idx;
 }
@@ -755,6 +756,16 @@ function normTitle_(t) {
   return String(t || '').toLowerCase().replace(/[^a-z0-9À-ɏ]+/g, ' ').trim();
 }
 
+/** "iPad Pro, Apple Pencil" in the "YouTube Shop Tag / Gear" column -> one entry per item; commas inside brackets do not split. */
+function gearList_(text) {
+  var out = [];
+  String(text || '').replace(/https?:\/\/\S+/g, ' ').split(/[,;\n](?![^()]*\))/).forEach(function (w) {
+    w = clean_(w);
+    if (/[a-z0-9]/i.test(w) && !out.some(function (x) { return x.toLowerCase() === w.toLowerCase(); })) out.push(w);
+  });
+  return out.slice(0, 20);
+}
+
 function parseIdeaValues_(values, creator, ym, source) {
   var max = Math.min(values.length, 10);
   var header = null;
@@ -781,6 +792,7 @@ function parseIdeaValues_(values, creator, ym, source) {
       rubric: clean_(cell_(row, header.idx.rubric)) || null,
       format: clean_(cell_(row, header.idx.format)) || null,
       angle: clean_(cell_(row, header.idx.angle)).slice(0, 400) || null,
+      gear: gearList_(cell_(row, header.idx.gear)),
       sheetStatus: status || null,
       sheetResult: hasil.slice(0, 500) || null,
       sheetLinks: extractUrls_(linkText).concat(unnamed).filter(function (u, i, arr) { return arr.indexOf(u) === i; }),
@@ -815,6 +827,7 @@ function dedupeIdeas_(ideas) {
     merged.sheetStatus = best.sheetStatus; merged.sheetResult = best.sheetResult; merged.sheetClass = best.sheetClass;
     merged.sheetLinks = best.sheetLinks;
     merged.refLinks = (cur.refLinks || []).concat(it.refLinks || []).filter(function (u, i, arr) { return arr.indexOf(u) === i; });
+    if (!(cur.gear || []).length) merged.gear = it.gear || [];
     // Client decision: the copy that has one wins; with two, the later decision time wins.
     var dsrc = !merged.decision ? it : (!it.decision ? merged : (String(it.decidedAt || '') > String(merged.decidedAt || '') ? it : merged));
     merged.decision = dsrc.decision || null; merged.decisionNote = dsrc.decisionNote || null; merged.decidedAt = dsrc.decidedAt || null;
@@ -1486,6 +1499,7 @@ function resolveSheetIdea_(it, byUrl) {
     id: it.id, creator: it.creator, proposedYm: it.proposedYm, title: it.title, rubric: it.rubric, format: it.format,
     angle: it.angle, sheetStatus: it.sheetStatus, status: status, executedYm: executedYm, links: links.slice(0, 6), refs: refs,
     note: note ? { id: note, en: note } : null, source: it.source, sourceUrl: it.sourceUrl,
+    gear: it.gear || [],
     decision: decisionOf_(it)
   };
 }

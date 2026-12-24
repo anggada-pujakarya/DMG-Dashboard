@@ -307,6 +307,20 @@ test('reference links are sent for every status, apart from the post links', () 
   assert.deepStrictEqual(Array.from(ctx.dedupeIdeas_([rows[1], copy])[0].refLinks), ['https://www.instagram.com/harrison.how/', 'https://youtu.be/ref']);
 });
 
+test('ideas: the "YouTube Shop Tag / Gear" column becomes a list of items', () => {
+  const rows = ctx.parseIdeaValues_([
+    ['No.', 'Judul / Working Title', 'Status', 'Hasil Pertimbangan / Link Tayang', 'YouTube Shop Tag / Gear'],
+    ['1', 'Texture test', 'Diusulkan', '', 'iPad Pro, Procreate , Xiaomi 18 Pro Max\nipad pro'],
+    ['2', 'Kit dalam kurung', 'Diusulkan', '', 'Lampu (key, fill), Tripod; https://shop.id/x'],
+    ['3', 'Tidak diisi', 'Diusulkan', '', '-'],
+    ['4', 'Kosong sama sekali', 'Diusulkan'],
+  ], 'DEDY', '202701', { name: 'f', url: 'u' });
+  const gear = Array.from(rows, r => Array.from(ctx.resolveSheetIdea_(r, {}).gear));
+  assert.deepStrictEqual(gear, [['iPad Pro', 'Procreate', 'Xiaomi 18 Pro Max'], ['Lampu (key, fill)', 'Tripod'], [], []]);
+  const old = Object.assign({}, rows[0], { gear: [] });
+  assert.deepStrictEqual(Array.from(ctx.dedupeIdeas_([old, rows[0]])[0].gear), gear[0], 'the copy that lists gear wins');
+});
+
 test('ideas: reference links without https, and post links under a blank header', () => {
   const rows = ctx.parseIdeaValues_([
     ['Title', 'Reference Link', 'Production Notes', 'Status', 'Strategic Rationale', ''],

@@ -39,7 +39,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.pujakarya.dmgdashboard.AppViewModel
 import net.pujakarya.dmgdashboard.UiState
@@ -54,8 +53,10 @@ import net.pujakarya.dmgdashboard.ui.Lang
 import net.pujakarya.dmgdashboard.ui.Links
 import net.pujakarya.dmgdashboard.ui.LocalLang
 import net.pujakarya.dmgdashboard.ui.components.AiBox
+import net.pujakarya.dmgdashboard.ui.components.DropdownPill
 import net.pujakarya.dmgdashboard.ui.components.EmptyState
 import net.pujakarya.dmgdashboard.ui.components.ErRow
+import net.pujakarya.dmgdashboard.ui.components.FitText
 import net.pujakarya.dmgdashboard.ui.components.HBarChart
 import net.pujakarya.dmgdashboard.ui.components.KpiFlow
 import net.pujakarya.dmgdashboard.ui.components.LegendRow
@@ -252,17 +253,17 @@ private fun MetricTable(cols: List<Pair<String, Metrics>>, total: Metrics) {
     )
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, Neutral.Border, RoundedCornerShape(12.dp))) {
         Row(Modifier.fillMaxWidth().background(Neutral.Track).padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Text("", modifier = Modifier.weight(1.3f))
-            headers.forEach { h -> Text(h, style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, modifier = Modifier.weight(1f), textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            FitText("", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1.3f))
+            headers.forEach { h -> FitText(h, style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary, modifier = Modifier.weight(1f), textAlign = TextAlign.End) }
         }
         rows.forEachIndexed { i, (label, f) ->
             Row(Modifier.fillMaxWidth().background(if (i % 2 == 1) Neutral.Canvas else Color.White).padding(horizontal = 10.dp, vertical = 7.dp)) {
-                Text(label, style = MaterialTheme.typography.bodySmall, color = Neutral.Text, modifier = Modifier.weight(1.3f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                FitText(label, style = MaterialTheme.typography.bodySmall, color = Neutral.Text, modifier = Modifier.weight(1.3f))
                 all.forEachIndexed { j, m ->
-                    Text(
+                    FitText(
                         f(m), style = Numeric.merge(MaterialTheme.typography.bodySmall),
                         fontWeight = if (j == all.lastIndex) FontWeight.SemiBold else FontWeight.Normal,
-                        color = Neutral.Text, modifier = Modifier.weight(1f), textAlign = TextAlign.End, maxLines = 1,
+                        color = Neutral.Text, modifier = Modifier.weight(1f), textAlign = TextAlign.End,
                     )
                 }
             }
@@ -286,7 +287,7 @@ private fun RankingsCard(month: MonthData, c: CreatorBlock, pal: CreatorPalette)
                 "Organic posts only. Posts tagged Paid Boost are never featured here. A post qualifies when its ER is within ±0.75 points of the platform's organic average ER.",
             ),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Platforms.own.forEach { p ->
                 val sel = p == platform
                 Box(
@@ -338,7 +339,7 @@ private fun PostInsightCard(p: Post, ins: Insight?, rank: Int, top: Boolean, avg
             PaidPill(p.paid)
             Pill(Fmt.date(p.date, lang), Neutral.Track, Neutral.TextSecondary)
         }
-        Text(p.desc, style = MaterialTheme.typography.bodyMedium, color = Neutral.Text, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        Text(p.desc, style = MaterialTheme.typography.bodyMedium, color = Neutral.Text)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             MiniMetric("Views", Fmt.num(p.views, lang))
             MiniMetric("Likes", Fmt.num(p.likes, lang))
@@ -390,8 +391,14 @@ private fun ContentListCard(month: MonthData, key: String, pal: CreatorPalette) 
     val filtered = all.filter { (platform == "ALL" || it.platform == platform) && (type == "ALL" || it.type == type) }
     SectionCard {
         SectionTitle(tr("Semua konten tayang", "All published content"), tr("${filtered.size} konten · ketuk ↗ untuk membuka", "${filtered.size} posts · tap ↗ to open"))
-        ChipRow(platforms.map { it to if (it == "ALL") tr("Semua platform", "All platforms") else Fmt.platform(it) }, platform, pal) { platform = it; limit = 30 }
-        ChipRow(types.map { it to if (it == "ALL") tr("Semua jenis", "All types") else Fmt.type(it, lang) }, type, pal) { type = it; limit = 30 }
+        val allPlatforms = tr("Semua platform", "All platforms")
+        val allTypes = tr("Semua jenis", "All types")
+        val platformLabel = { p: String -> if (p == "ALL") allPlatforms else Fmt.platform(p) }
+        val typeLabel = { t: String -> if (t == "ALL") allTypes else Fmt.type(t, lang) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DropdownPill(platformLabel(platform), platforms, platformLabel, { platform = it; limit = 30 })
+            DropdownPill(typeLabel(type), types, typeLabel, { type = it; limit = 30 })
+        }
         filtered.take(limit).forEachIndexed { i, p ->
             if (i > 0) HorizontalDivider(color = Neutral.Border)
             Row(verticalAlignment = Alignment.Top) {
@@ -400,8 +407,8 @@ private fun ContentListCard(month: MonthData, key: String, pal: CreatorPalette) 
                         Fmt.date(p.date, lang) + " · " + Fmt.platform(if (p.platform == "PARTNER") "PARTNER" else p.platform) + " · " + Fmt.type(p.type, lang) + if (p.paid) " · Paid Boost" else "",
                         style = MaterialTheme.typography.labelMedium, color = pal.strong,
                     )
-                    Text(p.desc, style = MaterialTheme.typography.bodySmall, color = Neutral.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    p.collab?.let { Text(tr("Kolaborasi: ", "Collab: ") + it, style = MaterialTheme.typography.labelSmall, color = Neutral.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    Text(p.desc, style = MaterialTheme.typography.bodySmall, color = Neutral.Text)
+                    p.collab?.let { Text(tr("Kolaborasi: ", "Collab: ") + it, style = MaterialTheme.typography.labelSmall, color = Neutral.TextMuted) }
                     Text(
                         when {
                             p.type == "STORY" -> tr("Story · metrik tidak dihitung (-)", "Story · metrics not tracked (-)")

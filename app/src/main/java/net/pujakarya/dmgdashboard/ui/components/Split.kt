@@ -15,7 +15,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.pujakarya.dmgdashboard.data.Metrics
 import net.pujakarya.dmgdashboard.ui.Fmt
@@ -54,17 +53,17 @@ fun OrganicPaidTable(m: Metrics, compact: Boolean = false, modifier: Modifier = 
         Row(Modifier.fillMaxWidth().background(Neutral.Track).padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text("", modifier = Modifier.weight(1.25f))
             headers.forEachIndexed { i, h ->
-                Text(h, style = MaterialTheme.typography.labelMedium, color = headerColors[i], fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                FitText(h, style = MaterialTheme.typography.labelMedium, color = headerColors[i], fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
             }
         }
         rows.forEachIndexed { r, (label, f) ->
             Row(Modifier.fillMaxWidth().background(if (r % 2 == 1) Neutral.Canvas else Color.White).padding(horizontal = 10.dp, vertical = 6.dp)) {
-                Text(label, style = MaterialTheme.typography.bodySmall, color = Neutral.Text, modifier = Modifier.weight(1.25f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                FitText(label, style = MaterialTheme.typography.bodySmall, color = Neutral.Text, modifier = Modifier.weight(1.25f))
                 cols.forEachIndexed { i, c ->
-                    Text(
+                    FitText(
                         f(c), style = Numeric.merge(MaterialTheme.typography.bodySmall),
                         fontWeight = if (i == 2) FontWeight.SemiBold else FontWeight.Normal,
-                        color = Neutral.Text, modifier = Modifier.weight(1f), textAlign = TextAlign.End, maxLines = 1,
+                        color = Neutral.Text, modifier = Modifier.weight(1f), textAlign = TextAlign.End,
                     )
                 }
             }
