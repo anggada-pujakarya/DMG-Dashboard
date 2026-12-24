@@ -10,6 +10,8 @@ const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
 const H18 = ['POST DATE', 'CHANNEL', 'PROFILE LINK', 'CURRENT FOLLOWERS/SUBSCRIBERS', 'POST TYPE', 'POST LINK', 'SCREENSHOT (PROOF OF PUBLICATION)', 'CONTENT DESCRIPTION', 'COLLAB POST WITH\n(INSTAGRAM/TIKTOK)', 'METRIC STATUS', 'METRIC\nTOTAL VIEWS', 'METRIC\nTOTAL LIKES', 'METRIC\nTOTAL COMMENTS', 'METRIC\nTOTAL REPOST & SHARES', 'METRIC\nTOTAL SAVES', 'ENGAGEMENT RATE', 'SENTIMENT/FEEDBACK', 'KESIMPULAN'];
 function r(date, ch, type, link, desc, status, v, l, c, s, sv) { return [date, ch, 'https://x/' + ch.replace(/ /g, ''), '10,000', type, link || '', '', desc, '', status || '', v, l, c, s, sv]; }
 
+const r2 = month => r(`1 ${month} 2026`, 'Instagram Anya', 'STORY', '', 'Inserted story', 'ORGANIC');
+
 function trackerValues(month) {
   const rows = [['', '', '', '', '', '', '', '', '', '', '0'], H18];
   let n = 0;
@@ -339,6 +341,60 @@ test('setDecisions (POST): client decision columns added in the sheet language, 
   // clearing
   post({ code: propsMap.ACCESS_CODE, action: 'setDecisions', changes: [{ id: dedy.id, decision: 'NONE' }] });
   assert.strictEqual(get({ action: 'ideas', code: propsMap.ACCESS_CODE }).ideas.find(i => i.id === dedy.id).decision, null);
+});
+
+test('setPostTags (POST): writes METRIC STATUS, recalculates the month, survives moved rows', () => {
+  const post = body => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(body) } }).content);
+  const month = () => get({ action: 'month', ym: '202611', code: code() });
+  const tag = (p, status) => ({ id: p.id, status, creator: p.creator, platform: p.platform, type: p.type, date: p.date, link: p.link, desc: p.desc });
+  const tab = files.trk11.tabs['Campaign Tracker - November 2026'];
+  const before = month();
+  const paidOf = m => m.creators.find(c => c.key === 'DEDY').metrics.total.paidBoost;
+  const p1 = before.posts.find(p => p.link === 'https://youtu.be/d5');
+  const wasPaid = before.posts.find(p => p.paid);
+  const story = before.posts.find(p => p.type === 'STORY' && p.desc === 'Dedy story 4');
+  assert.strictEqual(paidOf(before).contents, 0);
+  assert.strictEqual(post({ code: 'nope', action: 'setPostTags', changes: [tag(p1, 'PAID')] }).error, 'UNAUTHORIZED');
+
+  let r = post({ code: code(), action: 'setPostTags', source: 'WEB', changes: [
+    tag(p1, 'PAID'), tag(wasPaid, 'ORGANIC'), tag(story, 'PAID'), tag(p1, 'MAYBE'), { ...tag(p1, 'PAID'), id: '202001-5' }, { ...tag(p1, 'PAID'), link: 'https://youtu.be/gone' },
+  ] });
+  assert.strictEqual(r.updated, 3);
+  assert.deepStrictEqual(r.failed.map(f => f.error), ['BAD_STATUS', 'TRACKER_NOT_FOUND', 'POST_NOT_FOUND']);
+  assert.deepStrictEqual(r.months, ['202611']);
+  const cell = link => tab.find(x => x[5] === link)[9];
+  assert.strictEqual(cell(p1.link), 'PAID BOOST', 'exact dropdown word');
+  assert.strictEqual(cell(wasPaid.link), 'ORGANIC');
+  assert.strictEqual(tab.find(x => x[7] === 'Dedy story 4')[9], 'PAID BOOST');
+  assert.strictEqual(tab.filter(x => x[9] === 'PAID BOOST').length, 2, 'no other row touched');
+
+  const after = month();
+  assert.ok(after.posts.find(p => p.id === p1.id).paid);
+  assert.strictEqual(paidOf(after).contents, 1);
+  assert.strictEqual(paidOf(after).avgEr, p1.er);
+  assert.strictEqual(after.totals.views, before.totals.views, 'totals do not change');
+  assert.ok(!after.creators.some(c => c.rankings.some(k => k.top.concat(k.bottom).includes(p1.id))), 'paid leaves the rankings');
+  assert.strictEqual(after.summary.id, 'ID home', 'AI text kept');
+  const ref = get({ action: 'index', code: code() }).months.find(m => m.ym === '202611');
+  assert.ok(ref.updatedAt === r.at && after.generatedAt >= ref.updatedAt, 'other devices reload the month');
+  const log = get({ action: 'log', code: code() }).entries[0];
+  assert.strictEqual(log.trigger, 'TAGS');
+  assert.strictEqual(log.status, 'PARTIAL');
+
+  // the team inserts a row above: the old id now points at a different post
+  tab.splice(2, 0, r2('Nov'));
+  r = post({ code: code(), action: 'setPostTags', source: 'APP', changes: [tag(p1, 'ORGANIC')] });
+  assert.strictEqual(r.updated, 1);
+  assert.strictEqual(cell(p1.link), 'ORGANIC');
+  assert.strictEqual(tab.filter(x => x[9] === 'PAID BOOST').length, 1);
+  const moved = month();
+  moved.insights.forEach(x => assert.strictEqual(moved.posts.find(p => p.id === x.postId).link, after.posts.find(p => p.id === x.postId).link, 'no AI note on the wrong post'));
+  tab.splice(2, 1);
+  post({ code: code(), action: 'setPostTags', changes: [tag(story, 'ORGANIC'), tag(wasPaid, 'PAID')] });
+  files.trk11.updated = new Date('2026-12-05T12:00:00Z');
+  ctx.resumeNow();
+  assert.strictEqual(month().posts.filter(p => p.paid).length, 1, 'read back from the sheet on the next run');
+  dataFiles['log.json'].content = JSON.stringify({ entries: JSON.parse(dataFiles['log.json'].content).entries.filter(e => e.trigger !== 'TAGS') });
 });
 
 test('log entry written with bilingual summary', () => {

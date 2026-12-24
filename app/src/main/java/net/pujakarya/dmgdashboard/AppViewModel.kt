@@ -29,11 +29,25 @@ import net.pujakarya.dmgdashboard.data.Updater
 import net.pujakarya.dmgdashboard.data.IdeaChange
 import net.pujakarya.dmgdashboard.data.SetIdeasRequest
 import net.pujakarya.dmgdashboard.data.SetIdeasResponse
+import net.pujakarya.dmgdashboard.data.Post
+import net.pujakarya.dmgdashboard.data.PostTag
+import net.pujakarya.dmgdashboard.data.SetPostTagsRequest
+import net.pujakarya.dmgdashboard.data.SetPostTagsResponse
 import net.pujakarya.dmgdashboard.data.postRaw
 import net.pujakarya.dmgdashboard.ui.Lang
 import java.io.File
 
-enum class Tab { HOME, COMPARE, IDEAS, SETTINGS }
+enum class Tab { HOME, POSTS, COMPARE, IDEAS, SETTINGS }
+
+/** Filters of the Posts screen. month: null = the month picked on Home, "ALL" = every month. */
+data class PostFilter(
+    val creator: String = "ALL",
+    val status: String = "ALL", // ALL | ORGANIC | PAID
+    val platform: String = "ALL",
+    val month: String? = null,
+    val query: String = "",
+    val opened: Int = 0, // goes up when the filters are set from another screen, so the search box resets
+)
 
 data class UpdateUi(
     val checking: Boolean = false,
@@ -73,7 +87,23 @@ data class UiState(
     val compareLoading: Set<String> = emptySet(),
     val ideaEdits: Map<String, IdeaChange> = emptyMap(),
     val savingIdeas: Boolean = false,
-)
+    val postFilter: PostFilter = PostFilter(),
+    val postTags: Map<String, PostTag> = emptyMap(),
+    val savingTags: Boolean = false,
+) {
+    /** Months covered by the Posts screen, newest first. */
+    val postMonths: List<String>
+        get() {
+            val all = index?.months?.map { it.ym }.orEmpty()
+            return when (val m = postFilter.month) {
+                "ALL" -> all
+                null -> listOfNotNull(selectedYm)
+                else -> if (m in all) listOf(m) else listOfNotNull(selectedYm)
+            }
+        }
+
+    fun monthData(ym: String): MonthData? = compareMonths[ym] ?: month?.takeIf { it.ym == ym }
+}
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -127,6 +157,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         e is EngineException && e.code == "UNAUTHORIZED" -> t("Kode akses salah atau sudah diganti.", "Wrong or changed access code.")
         e is EngineException && e.code == "BAD_URL" -> t("URL engine tidak valid.", "Invalid engine URL.")
         e is EngineException && e.code == "NOT_JSON" -> t("Engine tidak mengembalikan data. Cek URL deployment Apps Script.", "The engine returned no data. Check the Apps Script deployment URL.")
+        e is EngineException && e.code == "UNKNOWN_ACTION" -> t("Engine belum diperbarui, jadi perubahan ini belum bisa disimpan. Perbarui Code.gs di Apps Script.", "The engine hasn't been updated yet, so this change can't be saved. Update Code.gs in Apps Script.")
+        e is EngineException && e.code == "BUSY" -> t("Engine sedang sibuk. Coba lagi sebentar.", "The engine is busy. Try again in a moment.")
         e is EngineException && e.code.startsWith("HTTP_") -> t("Engine error (${e.code}).", "Engine error (${e.code}).")
         e is java.net.UnknownHostException || e is java.net.SocketTimeoutException || e is java.net.ConnectException ->
             t("Tidak ada koneksi internet. Menampilkan data tersimpan.", "No internet connection. Showing saved data.")
@@ -200,7 +232,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(index = idx, indexLoading = false, error = null, selectedYm = pickMonth(idx, it.selectedYm)) }
                 val changed = old?.generatedAt != idx.generatedAt
                 afterIndex(idx, forceMonth = forceMonth || changed)
-                if (changed && old != null) { loadIdeas(); loadLog() }
+                if (changed && old != null) {
+                    loadIdeas(); loadLog()
+                    // months kept for Compare and Posts that changed on the engine (e.g. tags sent from the website)
+                    val before = old.months.associate { it.ym to it.updatedAt }
+                    idx.months.filter { it.ym in _state.value.compareMonths && before[it.ym] != it.updatedAt }.forEach { reloadMonth(it.ym) }
+                }
             } catch (e: Throwable) {
                 _state.update { it.copy(indexLoading = false, error = errorText(e)) }
             }
@@ -341,6 +378,90 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(compareLoading = it.compareLoading - ym, error = if (fromState == null) errorText(e) else it.error) }
             }
         }
+    }
+
+    /** Fetches a month again and refreshes it everywhere it is shown. */
+    private fun reloadMonth(ym: String) {
+        viewModelScope.launch {
+            try {
+                val m = call(mapOf("action" to "month", "ym" to ym), MonthData.serializer(), "month_$ym")
+                _state.update { it.copy(compareMonths = it.compareMonths + (ym to m), month = if (it.selectedYm == ym) m else it.month) }
+            } catch (e: Throwable) {
+                _state.update { it.copy(error = errorText(e)) }
+            }
+        }
+    }
+
+    /* ---------------- Posts: search & Organic / Paid Boost tags (written to the Campaign Tracker) ---------------- */
+
+    /** From the Paid Boost average ER: that creator's paid posts of the month on screen (creator "ALL" = both). */
+    fun openPaidPosts(creator: String) = _state.update {
+        it.copy(tab = Tab.POSTS, postFilter = PostFilter(creator = creator, status = "PAID", opened = it.postFilter.opened + 1))
+    }
+
+    /** Back from Posts returns to where the user was (Home or a creator page). */
+    fun closePosts() = _state.update { it.copy(tab = Tab.HOME) }
+
+    fun setPostFilter(f: PostFilter) = _state.update { it.copy(postFilter = f) }
+
+    fun loadPostMonths() = _state.value.postMonths.forEach { loadCompareMonth(it) }
+
+    fun tagPost(p: Post, status: String) = _state.update { st ->
+        val unchanged = (status == "PAID") == p.paid
+        st.copy(postTags = if (unchanged) st.postTags - p.id else st.postTags + (p.id to PostTag(p, status)))
+    }
+
+    fun discardPostTags() = _state.update { it.copy(postTags = emptyMap()) }
+
+    fun savePostTags() {
+        val st = _state.value
+        if (st.postTags.isEmpty() || st.savingTags) return
+        viewModelScope.launch {
+            _state.update { it.copy(savingTags = true) }
+            var updated = 0
+            val failed = mutableListOf<String>()
+            val months = mutableSetOf<String>()
+            val error = try {
+                st.postTags.values.chunked(100).forEach { part -> // the engine takes 100 per call
+                    val body = AppJson.encodeToString(SetPostTagsRequest.serializer(), SetPostTagsRequest(st.accessCode, "setPostTags", "APP", part))
+                    val raw = engine.postRaw(st.engineUrl, body)
+                    val r = withContext(Dispatchers.Default) { AppJson.decodeFromString(SetPostTagsResponse.serializer(), raw) }
+                    if (!r.ok) throw EngineException(r.error ?: "ERROR", r.error ?: "ERROR")
+                    updated += r.updated
+                    months += r.months
+                    failed += r.failed.map { f -> (f.title?.ifBlank { null } ?: f.id ?: "?") + " (" + tagError(f.error) + ")" }
+                    val failedIds = r.failed.mapNotNull { it.id }.toSet()
+                    val sent = part.filter { it.id !in failedIds }.associateBy { it.id }
+                    _state.update { s ->
+                        s.copy(
+                            postTags = s.postTags - sent.keys,
+                            // show the new tags right away; the reload below brings the recalculated numbers
+                            compareMonths = s.compareMonths.mapValues { (_, m) ->
+                                if (m.ym !in r.months) m
+                                else m.copy(posts = m.posts.map { p -> sent[p.id]?.let { t -> p.copy(paid = t.status == "PAID") } ?: p })
+                            },
+                        )
+                    }
+                }
+                null
+            } catch (e: Throwable) {
+                errorText(e)
+            }
+            _state.update {
+                it.copy(
+                    savingTags = false,
+                    message = error ?: (t("Tersimpan ke Campaign Tracker: $updated konten.", "Saved to the Campaign Tracker: $updated posts.") +
+                        if (failed.isNotEmpty()) t(" ${failed.size} gagal: ", " ${failed.size} failed: ") + failed.joinToString("; ") else ""),
+                )
+            }
+            months.forEach { reloadMonth(it) }
+            if (months.isNotEmpty()) loadLog()
+        }
+    }
+
+    private fun tagError(code: String?): String = when (code) {
+        "POST_NOT_FOUND", "ROW_MOVED" -> t("baris di sheet sudah berubah, ketuk Perbarui lalu coba lagi", "the sheet row has changed, tap Update now and try again")
+        else -> code ?: ""
     }
 
     /* ---------------- Idea status edits (batch write to the sheets) ---------------- */

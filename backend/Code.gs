@@ -12,11 +12,13 @@
  *  - Serves JSON to the Android app and the client website (web/) through a web app protected by an access code.
  *  - Takes the client's idea decisions (Approved / Adjusted / On hold / Rejected) from the website and writes
  *    them to the "Keputusan Klien" / "Client Decision" columns, separate from the team's Status column.
+ *  - Takes Organic / Paid Boost tags from the app and the website and writes them to METRIC STATUS in the
+ *    Campaign Tracker, then recalculates that month's numbers right away.
  *
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.3.2';
+var ENGINE_VERSION = '1.4.0';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -1280,16 +1282,21 @@ function runStep_(job, step, start) {
   return done;
 }
 
-function stepScan_(job) {
-  var state = readData_('state.json', { months: {}, ideasSig: null });
-  var files = listSpreadsheets_(folderId_('TRACKER'));
+/** The Campaign Tracker file of each month (the newest one when a month has several). */
+function trackerFilesByYm_() {
   var byYm = {};
-  files.forEach(function (f) {
+  listSpreadsheets_(folderId_('TRACKER')).forEach(function (f) {
     var m = f.name.match(/Campaign\s*Tracker\s*(\d{6})/i);
     if (!m) return;
     var ym = m[1];
     if (!byYm[ym] || f.updated > byYm[ym].updated) byYm[ym] = f;
   });
+  return byYm;
+}
+
+function stepScan_(job) {
+  var state = readData_('state.json', { months: {}, ideasSig: null });
+  var byYm = trackerFilesByYm_();
   var yms = Object.keys(byYm).sort();
   var trackers = {};
   var steps = [];
@@ -1853,6 +1860,132 @@ function applyDecisions_(changes) {
   return res;
 }
 
+/* ---------- Organic / Paid Boost tags (from the app and the website) ---------- */
+
+/** Exactly the two options of the METRIC STATUS dropdown in the trackers. */
+var TAG_WORDS_ = { ORGANIC: 'ORGANIC', PAID: 'PAID BOOST' };
+
+/** Is this tracker row the post the user saw? The link decides; posts without one compare their text. */
+function samePost_(p, ref) {
+  if (p.creator !== ref.creator) return false;
+  if (p.link || ref.link) return p.link === ref.link;
+  return p.desc === ref.desc && p.date === ref.date && p.platform === ref.platform && p.type === ref.type;
+}
+
+/**
+ * Finds a post in a freshly read tracker. Ids are row numbers, so they go stale when the team inserts or sorts
+ * rows: the row must still hold the same post, otherwise the post has to be found exactly once elsewhere.
+ */
+function findTaggedPost_(posts, ch) {
+  var ref = {
+    creator: ch.creator || null, link: ch.link || null, desc: clean_(ch.desc), date: ch.date || null,
+    platform: ch.platform || null, type: ch.type || 'OTHER'
+  };
+  var same = posts.filter(function (p) { return samePost_(p, ref); });
+  var atRow = same.filter(function (p) { return p.id === ch.id; });
+  if (atRow.length) return atRow[0];
+  return same.length === 1 ? same[0] : null;
+}
+
+/** Writes the METRIC STATUS cell of one row, after checking the row didn't move since it was read. */
+function writeTagToRow_(sh, idx, post, status) {
+  var row = parseInt(post.id.split('-')[1], 10);
+  if (idx.desc !== undefined && clean_(sh.getRange(row, idx.desc + 1).getDisplayValue()) !== post.desc) throw new Error('ROW_MOVED');
+  sh.getRange(row, idx.status + 1).setValue(TAG_WORDS_[status]);
+}
+
+/** Recalculates and saves one month after tagging. AI text comes from the cache; the next update refreshes it. */
+function rebuildMonthAfterTags_(ym, file, parsed, at) {
+  var old = readData_('month_' + ym + '.json', null);
+  var model = buildMonthModel_(ym, parsed.posts, {
+    sheetUrl: file.url, fileName: file.name, sourceUpdatedAt: at, sheetTotals: parsed.sheetTotals
+  });
+  var cache = readData_('ai_' + ym + '.json', {}) || {};
+  var aiByKey = {};
+  CREATORS.forEach(function (k) { if (cache[k] && cache[k].ai) aiByKey[k] = cache[k].ai; });
+  applyMonthAi_(model, aiByKey);
+  // cached notes are keyed by row number: keep only those whose row still holds the same post
+  model.insights = model.insights.filter(function (x) {
+    var before = old && postById_(old, x.postId);
+    return !!before && samePost_(postById_(model, x.postId), before);
+  });
+  model.generatedAt = at;
+  writeData_('month_' + ym + '.json', publicMonth_(model));
+  writeData_('posts_' + ym + '.json', { posts: model.posts.map(publicPost_) });
+}
+
+/**
+ * changes = [{ id, status: ORGANIC|PAID, creator, platform, type, date, link, desc }] (the post as the user saw it).
+ * source = 'WEB' | 'APP'. Writes METRIC STATUS in the Campaign Tracker and recalculates every month it touched.
+ */
+function applyPostTags_(changes, source) {
+  var at = isoJakarta_(new Date());
+  var res = { ok: true, updated: 0, failed: [], months: [], at: at };
+  var counts = { ORGANIC: 0, PAID: 0 };
+  var notes = [];
+  var byYm = {};
+  function fail(ch, error) { res.failed.push({ id: ch.id, title: clean_(ch.desc).slice(0, 80), error: error }); }
+  (changes || []).slice(0, 100).forEach(function (ch) {
+    var ym = (String(ch.id || '').match(/^(\d{6})-\d+$/) || [])[1];
+    ch.status = String(ch.status || '').toUpperCase();
+    if (!ym) return fail(ch, 'POST_NOT_FOUND');
+    if (!TAG_WORDS_.hasOwnProperty(ch.status)) return fail(ch, 'BAD_STATUS');
+    (byYm[ym] = byYm[ym] || []).push(ch);
+  });
+  var files = Object.keys(byYm).length ? trackerFilesByYm_() : {};
+  Object.keys(byYm).sort().forEach(function (ym) {
+    var file = files[ym];
+    var parsed, sh, idx;
+    try {
+      parsed = file ? readTracker_(file, ym) : null;
+      if (!parsed) throw new Error('TRACKER_NOT_FOUND');
+      sh = SpreadsheetApp.openById(file.id).getSheetByName(parsed.tab);
+      idx = mapTrackerHeader_(sh.getRange(parsed.headerRow + 1, 1, 1, sh.getLastColumn()).getValues()[0]);
+      if (idx.status === undefined) throw new Error('NO_METRIC_STATUS_COLUMN');
+    } catch (e) {
+      byYm[ym].forEach(function (ch) { fail(ch, e && e.message ? e.message : String(e)); });
+      return;
+    }
+    var done = 0;
+    byYm[ym].forEach(function (ch) {
+      var post = findTaggedPost_(parsed.posts, ch);
+      if (!post) return fail(ch, 'POST_NOT_FOUND');
+      try { writeTagToRow_(sh, idx, post, ch.status); } catch (e) { return fail(ch, e && e.message ? e.message : String(e)); }
+      post.paid = ch.status === 'PAID';
+      counts[ch.status]++;
+      done++;
+    });
+    if (!done) return;
+    SpreadsheetApp.flush();
+    res.updated += done;
+    res.months.push(ym);
+    try { rebuildMonthAfterTags_(ym, file, parsed, at); } catch (e) { notes.push(ym + ': ' + (e && e.message ? e.message : e)); }
+  });
+  if (res.months.length) {
+    // tells every phone and browser that these months changed
+    var index = readData_('index.json', null);
+    if (index) {
+      index.generatedAt = at;
+      (index.months || []).forEach(function (m) { if (res.months.indexOf(m.ym) >= 0) m.updatedAt = at; });
+      writeData_('index.json', index);
+    }
+  }
+  var fromApp = source === 'APP';
+  var parts = ' (Paid Boost ' + counts.PAID + ', ';
+  var log = readData_('log.json', { entries: [] });
+  log.entries.unshift({
+    at: at, trigger: 'TAGS', status: res.failed.length || notes.length ? (res.updated ? 'PARTIAL' : 'FAILED') : 'SUCCESS',
+    summary: {
+      id: 'Tanda Organik/Paid Boost dari ' + (fromApp ? 'aplikasi' : 'website') + ': ' + res.updated + ' konten' + parts + 'Organik ' + counts.ORGANIC + ')' + (res.failed.length ? ', ' + res.failed.length + ' gagal.' : '.'),
+      en: 'Organic/Paid Boost tags from the ' + (fromApp ? 'app' : 'website') + ': ' + res.updated + ' posts' + parts + 'Organic ' + counts.ORGANIC + ')' + (res.failed.length ? ', ' + res.failed.length + ' failed.' : '.')
+    },
+    errors: res.failed.map(function (f) { return (f.title || f.id) + ': ' + f.error; }).concat(notes).slice(0, 8), aiCalls: 0
+  });
+  log.entries = log.entries.slice(0, CONFIG.LOG_KEEP);
+  writeData_('log.json', log);
+  return res;
+}
+
 /** POST endpoint (JSON body) used for writes. */
 function doPost(e) {
   try {
@@ -1868,6 +2001,11 @@ function doPost(e) {
       var dlock = LockService.getScriptLock();
       if (!dlock.tryLock(20000)) return json_({ ok: false, error: 'BUSY' });
       try { return json_(applyDecisions_(body.changes)); } finally { dlock.releaseLock(); }
+    }
+    if (body.action === 'setPostTags') {
+      var tlock = LockService.getScriptLock();
+      if (!tlock.tryLock(20000)) return json_({ ok: false, error: 'BUSY' });
+      try { return json_(applyPostTags_(body.changes, String(body.source || '').toUpperCase())); } finally { tlock.releaseLock(); }
     }
     return json_({ ok: false, error: 'UNKNOWN_ACTION' });
   } catch (err) {

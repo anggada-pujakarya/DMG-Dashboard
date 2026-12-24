@@ -116,6 +116,13 @@ a { color: inherit; }
 .er3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .er3 .v { font-size: 20px; line-height: 26px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
+.ercell { display: flex; flex-direction: column; gap: 2px; text-align: left; }
+.ercell.open { border: 0; background: none; padding: 6px 8px; margin: -6px -8px; border-radius: 10px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.ercell.open:hover, .ercell.open:active { background: rgba(153,27,27,.08); }
+.ercell .more { color: var(--er-paid); font-weight: 500; }
+.inlinebtn { border: 0; background: none; padding: 4px 0; color: var(--er-paid); font-weight: 500; cursor: pointer; text-align: left; }
+.inlinebtn:hover { text-decoration: underline; }
+
 .note { display: flex; gap: 8px; align-items: flex-start; border-radius: 12px; background: var(--track); color: var(--text2); padding: 10px 12px; font-size: 12px; line-height: 17px; }
 .note.warn { background: var(--warn-bg); color: var(--warn-fg); }
 .note svg { width: 18px; height: 18px; flex: none; fill: currentColor; }
@@ -204,6 +211,13 @@ hr.div { border: 0; border-top: 1px solid var(--border); margin: 0; width: 100%;
 .seg button.dc-ON_HOLD[aria-pressed="true"] { background: var(--org-fg); color: #fff; }
 .seg button.dc-REJECTED[aria-pressed="true"] { background: var(--rej-fg); color: #fff; }
 .seg button:not([aria-pressed="true"]) { background: #fff !important; color: var(--text2) !important; }
+.seg.two2 { grid-template-columns: 1fr 1fr; }
+.seg button.tag-ORGANIC[aria-pressed="true"] { background: var(--org-fg); color: #fff; }
+.seg button.tag-PAID[aria-pressed="true"] { background: var(--paid-fg); color: #fff; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.search { position: relative; display: flex; align-items: center; }
+.search svg { position: absolute; left: 14px; width: 20px; height: 20px; fill: var(--text2); pointer-events: none; }
+.search input { width: 100%; min-height: 48px; border: 1px solid var(--outline); border-radius: 999px; background: #fff; padding: 8px 16px 8px 42px; font-size: 16px; }
 .decbox { border-top: 1px solid var(--border); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field input, .field textarea { border: 1px solid var(--outline); border-radius: 8px; padding: 10px 12px; font-size: 14px; background: #fff; width: 100%; }
