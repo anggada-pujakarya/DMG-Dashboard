@@ -263,7 +263,7 @@ test('ideas: pool skipped, foreign tabs skipped, sheet status respected, never a
 });
 
 test('setIdeas (POST): writes every copy in the sheet language, adds link, updates ideas.json', () => {
-  files.ideaD2 = { id: 'ideaD2', name: 'Content Ideas December 2026 - Paman Dedy', parent: 'IDEAS', mime: SHEET_MIME, updated: new Date(), created: new Date(),
+  files.ideaD2 = { id: 'ideaD2', name: 'Content Ideas November 2026 - Paman Dedy (100)', parent: 'IDEAS', mime: SHEET_MIME, updated: new Date(), created: new Date(),
     tabs: { 'Dedy - 100 Content Ideas': [['BANK'], [], ['No.', 'Rubrik / Series', 'Judul / Working Title', 'Format'], ['1', 'Bedah', 'Ide belum jalan', 'Short']] } };
   ctx.CONFIG.TIME_BUDGET_MS = 3.5 * 60 * 1000;
   ctx.resumeNow();
@@ -278,7 +278,7 @@ test('setIdeas (POST): writes every copy in the sheet language, adds link, updat
     { id: 'Ixxxx', status: 'PUBLISHED' },
   ] });
   assert.strictEqual(r.updated, 2);
-  assert.strictEqual(r.rows, 3, 'Nov + Dec copies of the Dedy idea, plus the Anya row');
+  assert.strictEqual(r.rows, 3, 'both November copies of the Dedy idea, plus the Anya row');
   assert.strictEqual(r.failed.length, 1);
   const novTab = files.ideaD.tabs['Dedy - Content Ideas'];
   const row = novTab.find(x => x[2] === 'Ide belum jalan');
@@ -343,6 +343,27 @@ test('setDecisions (POST): client decision columns added in the sheet language, 
   assert.strictEqual(get({ action: 'ideas', code: propsMap.ACCESS_CODE }).ideas.find(i => i.id === dedy.id).decision, null);
 });
 
+test('an idea repeated in a later month is counted, tagged and written there only', () => {
+  files.ideaD3 = { id: 'ideaD3', name: 'Content Ideas January 2027 - Paman Dedy', parent: 'IDEAS', mime: SHEET_MIME, updated: new Date(), created: new Date(),
+    tabs: { 'Dedy - Content Ideas': [['No.', 'Judul', 'Status'], ['1', 'Ide belum jalan', 'Diusulkan'], ['2', 'Ide baru Januari', 'Diusulkan']] } };
+  const ideas = () => get({ action: 'ideas', code: propsMap.ACCESS_CODE }).ideas;
+  const before = ideas();
+  ctx.resumeNow();
+  assert.strictEqual(ideas().filter(i => i.proposedYm === '202701').length, 2);
+  assert.strictEqual(ideas().length, before.length + 2);
+  before.forEach(b => assert.ok(ideas().some(i => i.id === b.id && i.proposedYm === b.proposedYm && i.status === b.status), 'earlier months unchanged: ' + b.title));
+  const jan = ideas().find(i => i.title === 'Ide belum jalan' && i.proposedYm === '202701');
+  assert.strictEqual(jan.status, 'PENDING');
+  const novRow = JSON.stringify(files.ideaD.tabs['Dedy - Content Ideas']);
+  const res = JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ code: propsMap.ACCESS_CODE, action: 'setIdeas', changes: [{ id: jan.id, status: 'REJECTED' }] }) } }).content);
+  assert.strictEqual(res.rows, 1);
+  assert.strictEqual(files.ideaD3.tabs['Dedy - Content Ideas'][1][2], 'Ditolak');
+  assert.strictEqual(JSON.stringify(files.ideaD.tabs['Dedy - Content Ideas']), novRow, 'November sheet untouched');
+  delete files.ideaD3;
+  ctx.resumeNow();
+  dataFiles['log.json'].content = JSON.stringify({ entries: JSON.parse(dataFiles['log.json'].content).entries.filter(e => e.trigger !== 'IDEAS') });
+});
+
 test('setPostTags (POST): writes METRIC STATUS, recalculates the month, survives moved rows', () => {
   const post = body => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(body) } }).content);
   const month = () => get({ action: 'month', ym: '202611', code: code() });
@@ -394,6 +415,46 @@ test('setPostTags (POST): writes METRIC STATUS, recalculates the month, survives
   files.trk11.updated = new Date('2026-12-05T12:00:00Z');
   ctx.resumeNow();
   assert.strictEqual(month().posts.filter(p => p.paid).length, 1, 'read back from the sheet on the next run');
+  dataFiles['log.json'].content = JSON.stringify({ entries: JSON.parse(dataFiles['log.json'].content).entries.filter(e => e.trigger !== 'TAGS') });
+});
+
+test('library: yearly file and counts by type match the months, and follow tags and sheet changes', () => {
+  const index = () => get({ action: 'index', code: code() });
+  const lib = () => get({ action: 'library', year: '2026', code: code() });
+  const monthPosts = () => ['202609', '202611', '202612'].flatMap(ym => get({ action: 'month', ym, code: code() }).posts);
+  const y = index().library.years[0];
+  assert.strictEqual(index().library.firstYm, '202609');
+  assert.strictEqual(index().library.years.length, 1);
+  assert.strictEqual(lib().updatedAt, y.updatedAt);
+  assert.deepStrictEqual(lib().posts.map(p => p.id).sort(), monthPosts().map(p => p.id).sort());
+  const count = (k, t) => monthPosts().filter(p => p.creator === k && p.type === t).length;
+  ['DEDY', 'ANYA'].forEach(k => ['SHORT_VIDEO', 'LONG_VIDEO', 'CAROUSEL', 'STORY'].forEach(t => assert.strictEqual(y.counts[k][t] || 0, count(k, t), k + ' ' + t)));
+  const full = monthPosts().find(p => p.link === 'https://youtu.be/d5');
+  const slim = lib().posts.find(p => p.id === full.id);
+  ['date', 'creator', 'platform', 'type', 'link', 'desc', 'views', 'likes', 'eng', 'er'].forEach(k => assert.strictEqual(slim[k], full[k], k));
+  assert.ok(!Object.values(lib().posts[0]).includes(null), 'empty fields left out');
+  assert.strictEqual(get({ action: 'library', year: '2020', code: code() }).error, 'NOT_FOUND');
+  assert.strictEqual(get({ action: 'library', year: 'x', code: code() }).error, 'BAD_YEAR');
+  assert.strictEqual(get({ action: 'library', year: '2026', code: 'nope' }).error, 'UNAUTHORIZED');
+
+  // nothing changed: the yearly file is not rewritten
+  dataFiles['library_2026.json'].content = dataFiles['library_2026.json'].content.replace('{', '{"kept":1,');
+  const job = { trackers: JSON.parse(JSON.stringify(ctx.trackerFilesByYm_())) };
+  ctx.stepIndex_(job);
+  assert.strictEqual(lib().kept, 1);
+  // a tag shows up in the yearly file right away
+  const tag = status => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ code: code(), action: 'setPostTags', changes: [{ ...full, status }] }) } }).content);
+  const r = tag('PAID');
+  assert.strictEqual(lib().posts.find(p => p.id === full.id).paid, true);
+  assert.strictEqual(index().library.years[0].updatedAt, r.at);
+  assert.strictEqual(lib().updatedAt, r.at);
+  assert.strictEqual(lib().posts.length, monthPosts().length);
+  tag('ORGANIC');
+  assert.strictEqual(lib().posts.find(p => p.id === full.id).paid, undefined);
+  // a changed tracker rebuilds it
+  files.trk11.updated = new Date('2026-12-05T13:00:00Z');
+  ctx.resumeNow();
+  assert.strictEqual(lib().kept, undefined);
   dataFiles['log.json'].content = JSON.stringify({ entries: JSON.parse(dataFiles['log.json'].content).entries.filter(e => e.trigger !== 'TAGS') });
 });
 

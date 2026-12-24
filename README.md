@@ -100,6 +100,12 @@ performance, the creator details, a comparison of any 2 months, and lets the cli
 Decisions are written to the idea sheets in new columns **Keputusan Klien, Catatan Klien, Waktu Keputusan**
 (or *Client Decision, Client Note, Decided At* in English sheets). The team's own `Status` column is never touched.
 
+**Published content by type** (app and website): the Posts tab counts posts by content type, lifetime, per year or per month, and
+lists them 25 per page, sorted by date, ER, views, likes, comments, saves, shares & reposts or engagement. Home shows the totals.
+Engine 1.5.0 prepares one small file per year for this. With an older engine the same screen loads the month files instead.
+
+**Repeated ideas**: an idea listed again in a later month counts in that month too, with that month's own status (engine 1.5.0).
+
 **Posts** (app and website): search published posts by words in the description, filter Organic / Paid Boost, and tag a post.
 Tapping *Paid Boost avg ER* opens that creator's paid posts. Tags are written to `METRIC STATUS` in the Campaign Tracker and
 the month's numbers are recalculated right away (AI notes follow at the next update). Needs engine 1.4.0 or newer.
@@ -122,6 +128,6 @@ the month's numbers are recalculated right away (AI notes follow at the next upd
   Adaptive layout: bottom bar + single column when folded, navigation rail + two panes aligned to the hinge when unfolded.
 - `./gradlew assembleDebug` to build locally. CI (`Build check`) compiles every push and runs the engine tests:
   `node backend/test/engine.test.js` (parsing, ranking, idea rules) and `node backend/test/engine.e2e.test.js` (full job run with simulated Drive/Sheets/Gemini).
-- Engine API (GET, all need `code=`): `action=index | month&ym=YYYYMM | ideas | log | status | refresh`.
+- Engine API (GET, all need `code=`): `action=index | month&ym=YYYYMM | library&year=YYYY | ideas | log | status | refresh`.
 
 PUJAKARYA · Paman Dedy × Malaika Gallery

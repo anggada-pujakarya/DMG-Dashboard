@@ -33,11 +33,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import net.pujakarya.dmgdashboard.AppViewModel
 import net.pujakarya.dmgdashboard.Tab
 import net.pujakarya.dmgdashboard.UiState
 import net.pujakarya.dmgdashboard.data.Creators
+import net.pujakarya.dmgdashboard.data.IndexResponse
 import net.pujakarya.dmgdashboard.data.MonthData
 import net.pujakarya.dmgdashboard.data.Platforms
 import net.pujakarya.dmgdashboard.ui.Fmt
@@ -112,6 +114,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
                         CreatorCard(month, Creators.DEDY, { vm.openPaidPosts(Creators.DEDY) }) { vm.openCreator(Creators.DEDY) }
                         CreatorCard(month, Creators.ANYA, { vm.openPaidPosts(Creators.ANYA) }) { vm.openCreator(Creators.ANYA) }
                     }
+                    state.index?.let { ContentCountsCard(it, vm::openAllPosts) }
                     SheetCta(month)
                 }
                 state.monthLoading || state.indexLoading -> SectionCard { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(tr("Memuat data…", "Loading data…"), color = Neutral.TextSecondary) }
@@ -305,6 +308,46 @@ private fun CreatorCard(month: MonthData, key: String, onPaid: () -> Unit, onCli
                     "${Fmt.platform(f.platform)} ${Fmt.compact(f.end, lang)}$growth"
                 },
                 style = MaterialTheme.typography.bodySmall, color = pal.onContainer,
+            )
+        }
+    }
+}
+
+/** Published content by type, per year and lifetime. Uses only the index, so it adds no download. */
+@Composable
+private fun ContentCountsCard(index: IndexResponse, onOpen: () -> Unit) {
+    val lang = LocalLang.current
+    val years = index.years.take(3)
+    val first = index.months.minOfOrNull { it.ym } ?: return
+    val cols = years + "ALL"
+    val typed = index.library != null
+    val data = cols.map { y ->
+        index.typeCounts(y) ?: index.months.filter { y == "ALL" || it.ym.startsWith(y) }.let { ms -> // engine before 1.5.0: totals only
+            mapOf("OTHER" to ms.sumOf { it.contents }, "STORY" to ms.sumOf { it.stories })
+        }
+    }
+    val types = if (typed) PostTypes.filter { (data.last()[it] ?: 0) > 0 } else emptyList()
+    SectionCard {
+        SectionTitle(tr("Konten tayang per jenis", "Published content by type"), tr("Sejak ", "Since ") + Fmt.ym(first, lang) + " · Dedy & Anya")
+        Column {
+            CountRow("", years + tr("Total", "Lifetime"), header = true)
+            types.forEach { t -> CountRow(Fmt.type(t, lang), data.map { Fmt.num((it[t] ?: 0).toDouble(), lang) }) }
+            CountRow(tr("Total di luar Story", "Total excl. Stories"), data.map { Fmt.num(it.withoutStories().toDouble(), lang) })
+            CountRow("Story", data.map { Fmt.num((it["STORY"] ?: 0).toDouble(), lang) })
+        }
+        OutlinedButton(onClick = onOpen) { Text(tr("Lihat & urutkan semua konten ›", "See & sort all posts ›")) }
+    }
+}
+
+@Composable
+private fun CountRow(label: String, values: List<String>, header: Boolean = false) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = Neutral.TextSecondary, modifier = Modifier.weight(1.6f))
+        values.forEachIndexed { i, v ->
+            Text(
+                v, style = if (header) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium,
+                color = if (header) Neutral.TextSecondary else Neutral.Text, textAlign = TextAlign.End, maxLines = 1,
+                fontWeight = if (i == values.lastIndex) FontWeight.SemiBold else null, modifier = Modifier.weight(1f),
             )
         }
     }

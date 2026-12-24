@@ -303,11 +303,11 @@ test('reference links are sent for every status, apart from the post links', () 
   assert.strictEqual(out[1].status, 'PENDING');
   assert.deepStrictEqual(out[1].refs.map(r => r.platform), ['IG']);
   assert.deepStrictEqual([out[2].links.length, out[2].refs.length], [1, 0], 'a post link in the notes is still a post link');
-  const copy = Object.assign({}, rows[1], { proposedYm: '202611', refLinks: ['https://youtu.be/ref', rows[1].refLinks[0]] });
+  const copy = Object.assign({}, rows[1], { refLinks: ['https://youtu.be/ref', rows[1].refLinks[0]] });
   assert.deepStrictEqual(Array.from(ctx.dedupeIdeas_([rows[1], copy])[0].refLinks), ['https://www.instagram.com/harrison.how/', 'https://youtu.be/ref']);
 });
 
-test('idea parse + dedupe keeps earliest month and executed status', () => {
+test('ideas: same month merges with the executed status, a repeat in a later month counts there too', () => {
   const hdr = ['No.', 'Rubrik / Series', 'Judul / Working Title', 'Format', 'Basis / Turunan', 'Angle / Hook', 'Catatan Produksi', 'Status', 'Hasil Pertimbangan'];
   const oct = [hdr, ['1', 'Bedah Masalah', '15 Catatan Kritis iPhone 18 Pro', 'Long-form', 'x', 'angle', 'notes', 'Tervalidasi', 'Tervalidasi (Akurat Sesuai): Dieksekusi 19 Okt']];
   const nov2 = [hdr, ['1', 'Bedah Masalah', '15 Catatan Kritis iPhone 18 Pro', 'Long-form', 'x', 'angle', 'notes', 'Diusulkan', '']];
@@ -319,10 +319,18 @@ test('idea parse + dedupe keeps earliest month and executed status', () => {
   assert.strictEqual(d.length, 1);
   assert.strictEqual(d[0].title, '12 Catatan Kritis vivo X500');
   const all = ctx.dedupeIdeas_(a.concat(b, d));
-  assert.strictEqual(all.length, 2);
-  const iphone = all.find(x => /iPhone/.test(x.title));
-  assert.strictEqual(iphone.proposedYm, '202610');
-  assert.strictEqual(iphone.sheetClass, 'PUBLISHED');
+  assert.strictEqual(all.length, 3);
+  const iphone = ym => all.find(x => /iPhone/.test(x.title) && x.proposedYm === ym);
+  assert.strictEqual(iphone('202610').sheetClass, 'PUBLISHED');
+  assert.strictEqual(iphone('202611').sheetClass, 'PENDING', "each month keeps its own sheet's status");
+  assert.strictEqual(new Set(all.map(x => x.id)).size, 3);
+  assert.strictEqual(iphone('202610').id, 'I' + ctx.simpleHash_('DEDY|' + ctx.normTitle_('15 Catatan Kritis iPhone 18 Pro')), 'the first month keeps the old id');
+  assert.strictEqual(ctx.dedupeIdeas_(b.concat(a, d)).find(x => x.proposedYm === '202611').id, iphone('202611').id, 'ids do not depend on file order');
+  // copies inside one month still merge
+  const again = ctx.parseIdeaValues_(oct, 'DEDY', '202611', { name: 'Nov copy', url: 'n2' });
+  const same = ctx.dedupeIdeas_(a.concat(again));
+  assert.strictEqual(same.length, 1);
+  assert.strictEqual(same[0].sheetClass, 'PUBLISHED');
 });
 
 test('resolveIdea_: AI cannot reject; sheet marks win; links from matched groups', () => {
@@ -394,7 +402,7 @@ test('decision headers do not steal title/status/notes columns', () => {
 test('decision survives parse + dedupe and reaches the API shape', () => {
   const src = { name: 'f', url: 'u', sid: 's', tab: 't' };
   const a = ctx.parseIdeaValues_([['Judul', 'Status', 'Keputusan Klien', 'Catatan Klien', 'Waktu Keputusan'],
-    ['Resep rendang 5 menit', '', 'Ditunda', 'Tunggu Lebaran', '2026-12-20T10:00:00+07:00']], 'DEDY', '202612', src);
+    ['Resep rendang 5 menit', '', 'Ditunda', 'Tunggu Lebaran', '2026-12-20T10:00:00+07:00']], 'DEDY', '202611', src);
   const b = ctx.parseIdeaValues_([['Title', 'Status', 'Client Decision', 'Client Note', 'Decided At'],
     ['Resep rendang 5 menit', '', 'Approved', '', '2026-12-21T09:00:00+07:00']], 'DEDY', '202611', src);
   assert.strictEqual(a[0].decision, 'ON_HOLD');
