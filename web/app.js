@@ -1270,6 +1270,7 @@ function sync() {
   loadIndex(); loadIdeas(); loadLog();
 }
 function boot() {
+  loadGadgets(); // first, because a link with the code returns early below
   // a shared link can carry the code: …/#code=DMG-ABC123 (it is removed from the address bar right away)
   const m = /[#&?]code=([A-Za-z0-9-]+)/.exec(location.hash + location.search);
   if (m) {
@@ -1279,7 +1280,6 @@ function boot() {
     S.code = code;
   }
   if (S.index) S.selectedYm = pickMonth(S.index, null);
-  loadGadgets();
   render();
   if (S.code && S.url) { sync(); if (S.index && S.index.job && S.index.job.running) poll(); }
 }
