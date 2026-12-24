@@ -18,7 +18,7 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.5.0';
+var ENGINE_VERSION = '1.5.1';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -661,6 +661,7 @@ function mapIdeaHeader_(row) {
     else if (/HASIL|EVALUATION|LINK TAYANG|RESULT/.test(n)) set('hasil', i);
     else if (/RATIONALE/.test(n)) set('rationale', i);
     else if (/CATATAN|NOTES/.test(n)) set('notes', i);
+    else if (/REFEREN/.test(n)) set('reference', i);
   }
   return idx;
 }
@@ -712,16 +713,30 @@ function extractUrls_(text) {
   return out;
 }
 
+/** Links in a "Reference Link" cell, where the team often leaves out https:// ("youtu.be/abc", "site.com/page"). */
+function looseUrls_(text) {
+  return extractUrls_(clean_(text).split(/[\s,;]+/).map(function (w) {
+    return /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}([\/?#]\S*)?$/i.test(w) ? 'https://' + w : w;
+  }).join(' '));
+}
+
+/** Social links in columns without a header: Anya's December sheet keeps the links of published posts there. */
+function unnamedPostUrls_(header, row) {
+  return extractUrls_(row.filter(function (_, i) { return !norm_(header[i]); }).map(clean_).join(' ')).filter(platformFromUrl_);
+}
+
 /**
  * Links in an idea row that are not its post links: the "Reference Link" column, and any link pasted in another
  * column (angle, basis, production notes, a new image/video column...).
  */
 function referenceUrls_(header, row, idx) {
   var skip = [idx.hasil, idx.rationale, idx.status, idx.decision, idx.decisionNote, idx.decidedAt];
-  var text = row.filter(function (_, i) {
-    return skip.indexOf(i) < 0 && !/TAYANG|PUBLISHED|POST LINK|LINK POST/.test(norm_(header[i]));
-  }).map(clean_).join(' ');
-  return extractUrls_(text);
+  var out = [];
+  row.forEach(function (v, i) {
+    if (skip.indexOf(i) >= 0 || /TAYANG|PUBLISHED|POST LINK|LINK POST/.test(norm_(header[i]))) return;
+    (i === idx.reference ? looseUrls_(v) : extractUrls_(clean_(v))).forEach(function (u) { if (out.indexOf(u) < 0) out.push(u); });
+  });
+  return out;
 }
 
 /** What a reference link points to, so the app and website can name its button. */
@@ -757,6 +772,8 @@ function parseIdeaValues_(values, creator, ym, source) {
     var hasil = clean_(cell_(row, header.idx.hasil));
     // Anya's sheets keep the post links in "Strategic Rationale". Only its links are used, never its wording.
     var linkText = [hasil, clean_(cell_(row, header.idx.rationale)), clean_(cell_(row, header.idx.notes))].join(' ');
+    var sheetClass = classifySheetStatus_(status, hasil, creator);
+    var unnamed = sheetClass === 'PUBLISHED' || sheetClass === 'ADAPTED' ? unnamedPostUrls_(values[header.row], row) : [];
     out.push({
       creator: creator,
       proposedYm: ym,
@@ -766,9 +783,9 @@ function parseIdeaValues_(values, creator, ym, source) {
       angle: clean_(cell_(row, header.idx.angle)).slice(0, 400) || null,
       sheetStatus: status || null,
       sheetResult: hasil.slice(0, 500) || null,
-      sheetLinks: extractUrls_(linkText),
-      refLinks: referenceUrls_(values[header.row], row, header.idx),
-      sheetClass: classifySheetStatus_(status, hasil, creator),
+      sheetLinks: extractUrls_(linkText).concat(unnamed).filter(function (u, i, arr) { return arr.indexOf(u) === i; }),
+      refLinks: referenceUrls_(values[header.row], row, header.idx).filter(function (u) { return unnamed.indexOf(u) < 0; }),
+      sheetClass: sheetClass,
       decision: classifyDecision_(cell_(row, header.idx.decision)),
       decisionNote: clean_(cell_(row, header.idx.decisionNote)).slice(0, 500) || null,
       decidedAt: clean_(cell_(row, header.idx.decidedAt)) || null,
