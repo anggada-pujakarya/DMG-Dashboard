@@ -189,6 +189,16 @@ a { color: inherit; }
 .mini { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .mini div { display: flex; flex-direction: column; }
 .mini b { font-size: 14px; line-height: 20px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.mini .hit b { font-weight: 700; color: var(--primary); }
+/* posts: counts by type + pages */
+.types { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+.typetile { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: #fff; color: var(--text-2); font: inherit; text-align: left; cursor: pointer; }
+.typetile b { font-size: 20px; line-height: 26px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.typetile[aria-pressed="true"] { border-color: var(--primary); background: var(--d-container); color: var(--primary); }
+.typetile[aria-pressed="true"] b { color: var(--primary); }
+.pager .btn:disabled { opacity: .45; }
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: center; }
+#postresults { scroll-margin-top: 90px; }
 .clamp2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .clamp4 { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .clamp5 { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }

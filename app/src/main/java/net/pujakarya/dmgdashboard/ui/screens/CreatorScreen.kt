@@ -71,6 +71,7 @@ import net.pujakarya.dmgdashboard.ui.components.StackedBar
 import net.pujakarya.dmgdashboard.ui.components.TwoPane
 import net.pujakarya.dmgdashboard.ui.text
 import net.pujakarya.dmgdashboard.ui.theme.CreatorPalette
+import net.pujakarya.dmgdashboard.ui.theme.DedyPalette
 import net.pujakarya.dmgdashboard.ui.theme.Neutral
 import net.pujakarya.dmgdashboard.ui.theme.Numeric
 import net.pujakarya.dmgdashboard.ui.theme.StatusColors
@@ -366,10 +367,13 @@ private fun PostInsightCard(p: Post, ins: Insight?, rank: Int, top: Boolean, avg
 }
 
 @Composable
-internal fun MiniMetric(label: String, value: String) {
+internal fun MiniMetric(label: String, value: String, highlight: Boolean = false) {
     Column {
         Text(label, style = MaterialTheme.typography.labelSmall, color = Neutral.TextMuted)
-        Text(value, style = Numeric.merge(MaterialTheme.typography.labelLarge), color = Neutral.Text)
+        Text(
+            value, style = Numeric.merge(MaterialTheme.typography.labelLarge),
+            color = if (highlight) DedyPalette.strong else Neutral.Text, fontWeight = if (highlight) FontWeight.Bold else null,
+        )
     }
 }
 

@@ -48,6 +48,13 @@ data class MonthRef(
 @Serializable
 data class Folders(val trackers: String? = null, val ideas: String? = null)
 
+/** One year of published posts: its counts by creator and type, and when its post file last changed. */
+@Serializable
+data class LibraryYear(val year: String, val updatedAt: String? = null, val counts: Map<String, Map<String, Int>> = emptyMap())
+
+@Serializable
+data class LibraryRef(val years: List<LibraryYear> = emptyList())
+
 @Serializable
 data class IndexResponse(
     val ok: Boolean = false,
@@ -57,6 +64,8 @@ data class IndexResponse(
     val currentYm: String? = null,
     val latestYm: String? = null,
     val months: List<MonthRef> = emptyList(),
+    /** Null on engines older than 1.5.0. */
+    val library: LibraryRef? = null,
     val lastRun: LastRun? = null,
     val nextAutoRun: String? = null,
     val quota: Quota? = null,
@@ -64,7 +73,19 @@ data class IndexResponse(
     val folders: Folders? = null,
     val aiEnabled: Boolean = false,
     val model: String? = null,
-)
+) {
+    /** Years with data, newest first. */
+    val years: List<String> get() = months.map { it.ym.take(4) }.distinct().sortedDescending()
+
+    /** Published content by type for a year or "ALL", straight from the index. Null on engines older than 1.5.0. */
+    fun typeCounts(year: String, creator: String = "ALL"): Map<String, Int>? = library?.let { lib ->
+        val out = mutableMapOf<String, Int>()
+        lib.years.filter { year == "ALL" || it.year == year }
+            .flatMap { y -> y.counts.filterKeys { creator == "ALL" || it == creator }.values }
+            .forEach { c -> c.forEach { (t, n) -> out[t] = (out[t] ?: 0) + n } }
+        out
+    }
+}
 
 @Serializable
 data class Metrics(
@@ -142,6 +163,16 @@ data class Post(
     val eng: Double? = null,
     val er: Double? = null,
     val pending: Boolean = false,
+)
+
+/** Every published post of one year (compact file, engine 1.5.0+). */
+@Serializable
+data class LibraryData(
+    val ok: Boolean = false,
+    val error: String? = null,
+    val year: String = "",
+    val updatedAt: String? = null,
+    val posts: List<Post> = emptyList(),
 )
 
 @Serializable

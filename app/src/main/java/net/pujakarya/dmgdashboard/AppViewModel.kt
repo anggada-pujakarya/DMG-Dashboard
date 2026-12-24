@@ -19,6 +19,7 @@ import net.pujakarya.dmgdashboard.data.EngineClient
 import net.pujakarya.dmgdashboard.data.EngineException
 import net.pujakarya.dmgdashboard.data.IdeasResponse
 import net.pujakarya.dmgdashboard.data.IndexResponse
+import net.pujakarya.dmgdashboard.data.LibraryData
 import net.pujakarya.dmgdashboard.data.LogResponse
 import net.pujakarya.dmgdashboard.data.MonthData
 import net.pujakarya.dmgdashboard.data.Prefs
@@ -39,12 +40,17 @@ import java.io.File
 
 enum class Tab { HOME, POSTS, COMPARE, IDEAS, SETTINGS }
 
-/** Filters of the Posts screen. month: null = the month picked on Home, "ALL" = every month. */
+/**
+ * Filters of the Posts screen. period: "ALL" = lifetime, "2026" = a year, "202612" = a month.
+ * type "ALL" leaves Stories out (they have no metrics); sort is one of PostSort's keys.
+ */
 data class PostFilter(
     val creator: String = "ALL",
     val status: String = "ALL", // ALL | ORGANIC | PAID
     val platform: String = "ALL",
-    val month: String? = null,
+    val type: String = "ALL",
+    val period: String = "ALL",
+    val sort: String = "DATE",
     val query: String = "",
     val opened: Int = 0, // goes up when the filters are set from another screen, so the search box resets
 )
@@ -87,23 +93,31 @@ data class UiState(
     val compareLoading: Set<String> = emptySet(),
     val ideaEdits: Map<String, IdeaChange> = emptyMap(),
     val savingIdeas: Boolean = false,
+    val library: Map<String, LibraryData> = emptyMap(), // year -> all its posts
     val postFilter: PostFilter = PostFilter(),
     val postTags: Map<String, PostTag> = emptyMap(),
     val savingTags: Boolean = false,
 ) {
-    /** Months covered by the Posts screen, newest first. */
-    val postMonths: List<String>
+    /**
+     * Files behind the chosen period: one compact file per year, or months (ym) for a single month
+     * whose year isn't loaded yet and for engines older than 1.5.0.
+     */
+    val postSources: List<String>
         get() {
-            val all = index?.months?.map { it.ym }.orEmpty()
-            return when (val m = postFilter.month) {
-                "ALL" -> all
-                null -> listOfNotNull(selectedYm)
-                else -> if (m in all) listOf(m) else listOfNotNull(selectedYm)
-            }
+            val period = postFilter.period
+            val years = index?.library?.years?.map { it.year }
+            if (period.length == 6) return listOf(period.take(4).takeIf { years != null && it in years && it in library } ?: period)
+            return (years ?: index?.months?.map { it.ym }.orEmpty()).filter { period == "ALL" || it.startsWith(period) }
         }
+
+    /** Posts of a year or month file, null while it isn't loaded. */
+    fun sourcePosts(key: String): List<Post>? = if (key.length == 4) library[key]?.posts else monthData(key)?.posts
 
     fun monthData(ym: String): MonthData? = compareMonths[ym] ?: month?.takeIf { it.ym == ym }
 }
+
+private fun List<Post>.withTags(sent: Map<String, PostTag>) =
+    map { p -> sent[p.id]?.let { t -> p.copy(paid = t.status == "PAID") } ?: p }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -172,6 +186,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val err = when (obj) {
             is IndexResponse -> if (!obj.ok) obj.error else null
             is MonthData -> if (!obj.ok) obj.error else null
+            is LibraryData -> if (!obj.ok) obj.error else null
             is IdeasResponse -> if (!obj.ok) obj.error else null
             is LogResponse -> if (!obj.ok) obj.error else null
             is StatusResponse -> if (!obj.ok) obj.error else null
@@ -396,15 +411,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** From the Paid Boost average ER: that creator's paid posts of the month on screen (creator "ALL" = both). */
     fun openPaidPosts(creator: String) = _state.update {
-        it.copy(tab = Tab.POSTS, postFilter = PostFilter(creator = creator, status = "PAID", opened = it.postFilter.opened + 1))
+        it.copy(tab = Tab.POSTS, postFilter = PostFilter(creator = creator, status = "PAID", period = it.selectedYm ?: "ALL", opened = it.postFilter.opened + 1))
     }
+
+    /** From the counts card on Home: every post, lifetime. */
+    fun openAllPosts() = _state.update { it.copy(tab = Tab.POSTS, postFilter = PostFilter(opened = it.postFilter.opened + 1)) }
 
     /** Back from Posts returns to where the user was (Home or a creator page). */
     fun closePosts() = _state.update { it.copy(tab = Tab.HOME) }
 
     fun setPostFilter(f: PostFilter) = _state.update { it.copy(postFilter = f) }
 
-    fun loadPostMonths() = _state.value.postMonths.forEach { loadCompareMonth(it) }
+    fun loadPosts() = _state.value.postSources.forEach { if (it.length == 4) loadLibrary(it) else loadCompareMonth(it) }
+
+    /** Shows the saved copy first and downloads the year only when the index says it changed. */
+    private fun loadLibrary(year: String) {
+        if (year in _state.value.compareLoading) return
+        _state.update { it.copy(compareLoading = it.compareLoading + year) }
+        viewModelScope.launch {
+            val saved = _state.value.library[year]
+                ?: withContext(Dispatchers.IO) { decode(cache.read("library_$year"), LibraryData.serializer()) }
+            if (saved != null) _state.update { it.copy(library = it.library + (year to saved)) }
+            val current = _state.value.index?.library?.years?.firstOrNull { it.year == year }?.updatedAt
+            try {
+                if (saved == null || saved.updatedAt != current) {
+                    val fresh = call(mapOf("action" to "library", "year" to year), LibraryData.serializer(), "library_$year")
+                    _state.update { it.copy(library = it.library + (year to fresh)) }
+                }
+                _state.update { it.copy(compareLoading = it.compareLoading - year) }
+            } catch (e: Throwable) {
+                _state.update { it.copy(compareLoading = it.compareLoading - year, error = if (saved == null) errorText(e) else it.error) }
+            }
+        }
+    }
 
     fun tagPost(p: Post, status: String) = _state.update { st ->
         val unchanged = (status == "PAID") == p.paid
@@ -438,7 +477,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             // show the new tags right away; the reload below brings the recalculated numbers
                             compareMonths = s.compareMonths.mapValues { (_, m) ->
                                 if (m.ym !in r.months) m
-                                else m.copy(posts = m.posts.map { p -> sent[p.id]?.let { t -> p.copy(paid = t.status == "PAID") } ?: p })
+                                else m.copy(posts = m.posts.withTags(sent))
+                            },
+                            library = s.library.mapValues { (year, l) ->
+                                if (r.months.none { it.startsWith(year) }) l else l.copy(posts = l.posts.withTags(sent))
                             },
                         )
                     }
@@ -454,8 +496,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         if (failed.isNotEmpty()) t(" ${failed.size} gagal: ", " ${failed.size} failed: ") + failed.joinToString("; ") else ""),
                 )
             }
-            months.forEach { reloadMonth(it) }
-            if (months.isNotEmpty()) loadLog()
+            if (months.isNotEmpty() && _state.value.index?.library != null) {
+                refreshIndex(forceMonth = false) // reloads every month and yearly file that changed, and the log
+            } else {
+                months.forEach { reloadMonth(it) }
+                if (months.isNotEmpty()) loadLog()
+            }
         }
     }
 

@@ -18,7 +18,7 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.4.0';
+var ENGINE_VERSION = '1.5.0';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -782,19 +782,18 @@ function parseIdeaValues_(values, creator, ym, source) {
 
 var CLASS_RANK_ = { PUBLISHED: 3, ADAPTED: 3, REJECTED: 2, PENDING: 1 };
 
-/** Merges copies of the same idea across files/tabs: earliest proposed month wins, most advanced status wins. */
+/**
+ * Merges copies of the same idea within one month (across files/tabs): most advanced status wins.
+ * An idea proposed again in a later month is its own entry there, with that month's status, decision and rows.
+ */
 function dedupeIdeas_(ideas) {
   var map = {};
   var order = [];
   ideas.forEach(function (it) {
-    var key = it.creator + '|' + normTitle_(it.title);
+    var key = it.creator + '|' + (it.proposedYm || '') + '|' + normTitle_(it.title);
     var cur = map[key];
     if (!cur) { map[key] = it; order.push(key); return; }
     var merged = cur;
-    if (it.proposedYm && (!cur.proposedYm || it.proposedYm < cur.proposedYm)) {
-      merged = JSON.parse(JSON.stringify(it));
-      merged.sheetStatus = cur.sheetStatus; merged.sheetResult = cur.sheetResult; merged.sheetClass = cur.sheetClass;
-    }
     var best = (CLASS_RANK_[it.sheetClass] > CLASS_RANK_[merged.sheetClass]) ? it : merged;
     merged.sheetStatus = best.sheetStatus; merged.sheetResult = best.sheetResult; merged.sheetClass = best.sheetClass;
     merged.sheetLinks = best.sheetLinks;
@@ -807,9 +806,16 @@ function dedupeIdeas_(ideas) {
     });
     map[key] = merged;
   });
+  // The earliest month keeps the id without a month (ids from before 1.5.0), so edits waiting on a phone or browser still fit.
+  var firstYm = {};
+  function base(it) { return it.creator + '|' + normTitle_(it.title); }
+  order.forEach(function (k) {
+    var b = base(map[k]), ym = map[k].proposedYm || '';
+    if (firstYm[b] === undefined || ym < firstYm[b]) firstYm[b] = ym;
+  });
   return order.map(function (k) {
-    var it = map[k];
-    it.id = 'I' + simpleHash_(k);
+    var it = map[k], b = base(it);
+    it.id = 'I' + simpleHash_((it.proposedYm || '') === firstYm[b] ? b : k);
     return it;
   });
 }
@@ -1481,6 +1487,61 @@ function mergeIdeaFresh_(it, cached) {
   return out;
 }
 
+/** What the apps' post list needs; empty fields are left out to keep the yearly file small. */
+var LIBRARY_VERSION = 1;
+var LIBRARY_FIELDS_ = ['id', 'date', 'creator', 'platform', 'type', 'paid', 'link', 'desc', 'collab', 'views', 'likes', 'comments', 'shares', 'saves', 'eng', 'er', 'pending'];
+function libraryPost_(p) {
+  var o = {};
+  LIBRARY_FIELDS_.forEach(function (k) {
+    var v = p[k];
+    if (v !== null && v !== undefined && v !== '' && v !== false) o[k] = v;
+  });
+  return o;
+}
+
+/**
+ * One compact file per year (library_YYYY.json) with every published post, plus counts by creator and type for the index.
+ * A year is only rebuilt when one of its months changed since the previous index.
+ */
+function buildLibrary_(state, yms, oldIndex) {
+  var byYear = {};
+  yms.forEach(function (ym) { (byYear[ym.slice(0, 4)] = byYear[ym.slice(0, 4)] || []).push(ym); });
+  var before = {};
+  ((oldIndex && oldIndex.library && oldIndex.library.years) || []).forEach(function (y) { before[y.year] = y; });
+  var years = Object.keys(byYear).sort().reverse().map(function (year) {
+    var list = byYear[year].sort();
+    var sig = simpleHash_(LIBRARY_VERSION + '|' + list.map(function (ym) {
+      return ym + ':' + state.months[ym].updated + ':' + state.months[ym].parseVersion;
+    }).join(','));
+    if (before[year] && before[year].sig === sig && dataFile_('library_' + year + '.json')) return before[year];
+    var posts = [];
+    list.forEach(function (ym) { posts = posts.concat((readData_('posts_' + ym + '.json', null) || { posts: [] }).posts); });
+    var at = isoJakarta_(new Date());
+    var counts = {};
+    CREATORS.forEach(function (k) { counts[k] = countTypes_(posts.filter(function (p) { return p.creator === k; })); });
+    writeData_('library_' + year + '.json', { ok: true, year: year, updatedAt: at, posts: posts.map(libraryPost_) });
+    return { year: year, updatedAt: at, sig: sig, counts: counts };
+  });
+  return { firstYm: yms.slice().sort()[0] || null, years: years };
+}
+
+/** Puts freshly tagged months into their yearly files, so the post list matches the sheet right away. */
+function refreshLibraryAfterTags_(index, yms, at) {
+  ((index.library && index.library.years) || []).forEach(function (y) {
+    var touched = yms.filter(function (ym) { return ym.slice(0, 4) === y.year; });
+    var lib = touched.length ? readData_('library_' + y.year + '.json', null) : null;
+    if (!lib) return;
+    touched.forEach(function (ym) {
+      var fresh = readData_('posts_' + ym + '.json', null);
+      if (!fresh) return;
+      lib.posts = lib.posts.filter(function (p) { return p.id.indexOf(ym + '-') !== 0; }).concat(fresh.posts.map(libraryPost_));
+    });
+    CREATORS.forEach(function (k) { y.counts[k] = countTypes_(lib.posts.filter(function (p) { return p.creator === k; })); });
+    lib.updatedAt = y.updatedAt = at;
+    writeData_('library_' + y.year + '.json', lib);
+  });
+}
+
 function stepIndex_(job) {
   var state = readData_('state.json', { months: {} });
   var months = Object.keys(state.months).sort().reverse().map(function (ym) {
@@ -1494,11 +1555,13 @@ function stepIndex_(job) {
       updatedAt: t.updated ? isoJakarta_(new Date(t.updated)) : null
     };
   }).filter(function (m) { return !job.trackers || job.trackers[m.ym]; });
+  var library = buildLibrary_(state, months.map(function (m) { return m.ym; }), readData_('index.json', null));
   writeData_('index.json', {
     engineVersion: ENGINE_VERSION,
     generatedAt: isoJakarta_(new Date()),
     latestYm: months.length ? months[0].ym : null,
     months: months,
+    library: library,
     folders: {
       trackers: 'https://drive.google.com/drive/folders/' + folderId_('TRACKER'),
       ideas: 'https://drive.google.com/drive/folders/' + folderId_('IDEAS')
@@ -1967,6 +2030,7 @@ function applyPostTags_(changes, source) {
     if (index) {
       index.generatedAt = at;
       (index.months || []).forEach(function (m) { if (res.months.indexOf(m.ym) >= 0) m.updatedAt = at; });
+      try { refreshLibraryAfterTags_(index, res.months, at); } catch (e) { notes.push('library: ' + (e && e.message ? e.message : e)); }
       writeData_('index.json', index);
     }
   }
@@ -2037,6 +2101,13 @@ function doGet(e) {
       var raw = readDataRaw_('month_' + ym + '.json');
       if (!raw) return json_({ ok: false, error: 'NOT_FOUND' });
       return ContentService.createTextOutput(raw).setMimeType(ContentService.MimeType.JSON);
+    }
+    if (action === 'library') {
+      var year = String(p.year || '');
+      if (!/^\d{4}$/.test(year)) return json_({ ok: false, error: 'BAD_YEAR' });
+      var lib = readDataRaw_('library_' + year + '.json');
+      if (!lib) return json_({ ok: false, error: 'NOT_FOUND' });
+      return ContentService.createTextOutput(lib).setMimeType(ContentService.MimeType.JSON);
     }
     if (action === 'ideas') {
       var ideas = readDataRaw_('ideas.json');

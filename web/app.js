@@ -1,5 +1,5 @@
 /* DMG Dashboard — client website. Same engine (Apps Script web app) and same screens as the Android app.
- * Reads: index, month, ideas, log, status, refresh (GET, all with the access code).
+ * Reads: index, month, library (all posts of one year), ideas, log, status, refresh (GET, all with the access code).
  * Writes: setDecisions (POST) — the client's Approved / Adjusted / On hold / Rejected per idea;
  *         setPostTags (POST) — Organic / Paid Boost per published post. */
 (() => {
@@ -12,6 +12,9 @@ const LS = {
   del(k) { try { localStorage.removeItem("dmg:" + k); } catch (e) {} },
 };
 const CFG = window.DMG_CONFIG || {};
+// Posts screen: period is "ALL" (lifetime), a year "2026" or a month "202612"; type "ALL" leaves Stories out
+const PO_DEFAULT = { creator: "ALL", status: "ALL", platform: "ALL", type: "ALL", period: "ALL", q: "", sort: "date", page: 0 };
+const PO_PAGE = 25;
 const S = {
   lang: LS.get("lang", "id"),
   url: LS.get("url", "") || CFG.engineUrl || "",
@@ -26,8 +29,9 @@ const S = {
   idF: { creator: "ALL", status: "ALL", decision: "ALL", month: "ALL", limit: 40 },
   postF: {}, rankP: {},
   tags: LS.get("tags", {}),        // postId -> the post as seen + { status: ORGANIC|PAID }, not sent yet
-  poF: { creator: "ALL", status: "ALL", platform: "ALL", month: null, q: "", limit: 30 }, // month null = the month picked on Home
-  poReq: {},                       // ym -> index stamp it was last requested for (Posts screen)
+  poF: { ...PO_DEFAULT },
+  poReq: {},                       // month or year -> index stamp it was last requested for (Posts screen)
+  libs: {},                        // "2026" -> every post of that year, compact (memory + localStorage)
   loading: { index: false, month: false, ideas: false, log: false, cmp: false },
   refreshing: false, polling: false, saving: false, connecting: false,
   error: null, setupError: null,
@@ -247,6 +251,25 @@ async function loadMonth(ym, force) {
   return S.months[ym];
 }
 
+/* Yearly post files (engine 1.5.0+). index.library lists them with their counts, so totals need no download. */
+const libYears = () => (S.index && S.index.library && S.index.library.years) || null;
+const libRef = year => (libYears() || []).find(y => y.year === year);
+function cachedLib(year) {
+  if (!S.libs[year]) { const l = LS.get("lib:" + year, null); if (l) S.libs[year] = l; }
+  return S.libs[year];
+}
+async function loadLib(year) {
+  const has = cachedLib(year), ref = libRef(year);
+  if (has && ref && has.updatedAt === ref.updatedAt) return has;
+  try {
+    const l = await api({ action: "library", year });
+    S.libs[year] = l; LS.set("lib:" + year, l);
+    LS.set("libkeys", [...new Set(LS.get("libkeys", []).concat(year))]);
+    return l;
+  } catch (e) { if (!has) S.error = errorText(e); }
+  return has;
+}
+
 async function loadIdeas() {
   S.loading.ideas = true; render();
   try { const r = await api({ action: "ideas" }); S.ideas = r; LS.set("ideas", r); }
@@ -357,7 +380,8 @@ async function saveTags() {
       part.forEach(c => {
         if (bad.has(c.id)) return;
         const p = ((S.months[c.id.slice(0, 6)] || {}).posts || []).find(x => x.id === c.id);
-        if (p) p.paid = c.status === "PAID"; // right away; the reload below confirms it
+        const lp = ((S.libs[c.id.slice(0, 4)] || {}).posts || []).find(x => x.id === c.id);
+        [p, lp].forEach(x => { if (x) x.paid = c.status === "PAID"; }); // right away; the reload below confirms it
         delete S.tags[c.id];
       });
       LS.set("tags", S.tags);
@@ -368,6 +392,7 @@ async function saveTags() {
     if (failed.length) msg += tr(` ${failed.length} gagal: `, ` ${failed.length} failed: `) + failed.map(f => (f.title || f.id) + " (" + tagError(f.error) + ")").join("; ");
     toast(msg, 7000);
     for (const ym of months) await loadMonth(ym, true); // the totals and average ER changed too
+    if (libYears()) loadIndex(); // tells which yearly file changed
     loadLog();
   } catch (e) { toast(errorText(e), 7000); }
   finally { S.saving = false; render(); }
@@ -515,6 +540,7 @@ function homeScreen() {
   if (m) {
     body += keySummary(m);
     body += `<div class="two">${creatorCard(m, "DEDY")}${creatorCard(m, "ANYA")}</div>`;
+    body += contentCountsCard();
     body += sheetCta(m);
   } else if (S.loading.month || S.loading.index) body += card(progress() + `<div class="c2">${tr("Memuat data…", "Loading data…")}</div>`);
   else if (!months.length) body += card(empty(tr("Belum ada data", "No data yet"), tr("Engine belum menyelesaikan pembaruan pertama. Coba lagi beberapa menit lagi.", "The engine hasn't finished its first update yet. Try again in a few minutes.")));
@@ -625,35 +651,71 @@ function contentList(m, key) {
 }
 
 /* ---------------- screens: posts (search & Organic / Paid Boost tags) ---------------- */
-const postsMonths = () => {
-  const all = ((S.index && S.index.months) || []).map(m => m.ym);
-  const f = S.poF.month;
-  return f === "ALL" ? all : [f && all.includes(f) ? f : S.selectedYm].filter(Boolean);
-};
-/** Fetches the months being searched, once per index version. */
+const indexYms = () => ((S.index && S.index.months) || []).map(m => m.ym);
+const indexYears = () => [...new Set(indexYms().map(ym => ym.slice(0, 4)))].sort().reverse();
+/** Files behind the chosen period: one month, or one compact file per year (month files if the engine is older than 1.5.0). */
+function postSources() {
+  const f = S.poF, yms = indexYms();
+  if (f.period.length === 6) { const y = f.period.slice(0, 4); return [libRef(y) && cachedLib(y) ? y : f.period]; } // no download if the year is here
+  if (libYears()) return libYears().map(y => y.year).filter(y => f.period === "ALL" || y === f.period);
+  return yms.filter(ym => f.period === "ALL" || ym.startsWith(f.period));
+}
+const sourceData = k => (k.length === 4 ? cachedLib(k) : cachedMonth(k));
+/** Fetches the files being shown, once per index version. */
 function ensurePosts() {
-  postsMonths().forEach(ym => {
-    const ref = ((S.index && S.index.months) || []).find(m => m.ym === ym);
+  postSources().forEach(k => {
+    const ref = k.length === 4 ? libRef(k) : ((S.index && S.index.months) || []).find(m => m.ym === k);
     const stamp = (ref && ref.updatedAt) || "-";
-    if (S.poReq[ym] === stamp) return;
-    S.poReq[ym] = stamp;
-    S.loading["p" + ym] = true;
-    setTimeout(() => loadMonth(ym).finally(() => { S.loading["p" + ym] = false; render(); }));
+    if (S.poReq[k] === stamp) return;
+    S.poReq[k] = stamp;
+    S.loading["p" + k] = true;
+    setTimeout(() => (k.length === 4 ? loadLib(k) : loadMonth(k)).finally(() => { S.loading["p" + k] = false; render(); }));
   });
 }
-function openPaid(creator) {
-  Object.assign(S.poF, { creator, status: "PAID", platform: "ALL", month: null, q: "", limit: 30 });
+function openPosts(filter) {
+  S.poF = { ...PO_DEFAULT, ...filter };
   go("#/posts");
 }
-function postsFound() {
+const SORTS = () => [["date", tr("Terbaru", "Most recent")], ["er", tr("ER tertinggi", "Highest ER")], ["views", tr("Views terbanyak", "Most views")],
+  ["likes", tr("Likes terbanyak", "Most likes")], ["comments", tr("Komentar terbanyak", "Most comments")], ["saves", tr("Saves terbanyak", "Most saves")],
+  ["shares", tr("Share & Repost terbanyak", "Most shares & reposts")], ["eng", tr("Engagement tertinggi", "Highest engagement")]];
+const typeMatches = (p, type) => (type === "ALL" ? p.type !== "STORY" : p.type === type);
+/** Every filter except the content type, so the type counts always match the list below them. */
+function postsInScope() {
   const f = S.poF, words = f.q.toLowerCase().split(/\s+/).filter(Boolean);
-  return postsMonths().flatMap(ym => (cachedMonth(ym) || {}).posts || []).filter(p => {
+  return postSources().flatMap(k => (sourceData(k) || {}).posts || []).filter(p => {
+    if (f.period !== "ALL" && !p.id.startsWith(f.period)) return false;
     if (f.creator !== "ALL" && p.creator !== f.creator) return false;
     if (f.status !== "ALL" && (f.status === "PAID") !== !!p.paid) return false;
     if (f.platform !== "ALL" && p.platform !== f.platform) return false;
+    if (!words.length) return true;
     const text = ((p.desc || "") + " " + (p.collab || "")).toLowerCase();
     return words.every(w => text.includes(w));
-  }).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  });
+}
+/** Highest first; posts without that number go last, then newest first. */
+function sortPosts(list, key) {
+  const newest = (a, b) => (b.date || "").localeCompare(a.date || "");
+  return list.sort(key === "date" ? newest : (a, b) => (isNum(b[key]) ? b[key] : -1) - (isNum(a[key]) ? a[key] : -1) || newest(a, b));
+}
+function addCounts(into, counts) { Object.keys(counts || {}).forEach(t => { into[t] = (into[t] || 0) + counts[t]; }); return into; }
+/** Counts by type from the index alone (no download). */
+function libCounts(year, creator) {
+  const out = {};
+  (libYears() || []).filter(y => year === "ALL" || y.year === year).forEach(y =>
+    CREATORS.filter(k => creator === "ALL" || k === creator).forEach(k => addCounts(out, y.counts[k])));
+  return out;
+}
+const noStory = counts => Object.keys(counts).reduce((n, t) => n + (t === "STORY" ? 0 : counts[t]), 0);
+const since = () => { const first = indexYms().sort()[0]; return first ? tr("Sejak ", "Since ") + Fmt.ym(first) : ""; };
+function typeCounts(scope) {
+  const f = S.poF, ks = postSources();
+  let counts = null;
+  if (ks.every(sourceData)) { counts = {}; scope.forEach(p => { counts[p.type] = (counts[p.type] || 0) + 1; }); }
+  else if (libYears() && f.period.length !== 6 && f.status === "ALL" && f.platform === "ALL" && !f.q.trim()) counts = libCounts(f.period, f.creator);
+  const types = TYPE_ORDER.filter(t => t !== "STORY" && ((counts && counts[t]) || f.type === t)).concat("STORY");
+  const tile = (t, label, n) => `<button class="typetile" data-act="pot" data-v="${t}" aria-pressed="${f.type === t}"><b>${counts ? Fmt.num(n || 0) : "…"}</b><span class="label-s">${esc(label)}</span></button>`;
+  return `<div class="types">${tile("ALL", tr("Semua (di luar Story)", "All (excl. Stories)"), counts && noStory(counts))}${types.map(t => tile(t, Fmt.type(t), counts && counts[t])).join("")}</div>`;
 }
 function tagCard(p) {
   const ed = tagEdit(p), cur = ed ? ed.status : p.paid ? "PAID" : "ORGANIC";
@@ -662,7 +724,7 @@ function tagCard(p) {
   if (p.collab) h += `<div class="label-s cm">${tr("Kolaborasi: ", "Collab: ")}${esc(p.collab)}</div>`;
   if (p.type === "STORY") h += `<div class="label-s c2">${tr("Story · metrik tidak dihitung (-)", "Story · metrics not tracked (-)")}</div>`;
   else if (p.pending) h += `<div class="label-s c2">${tr("Metrik belum diisi (-)", "Metrics not filled in yet (-)")}</div>`;
-  else h += `<div class="mini">${[["Views", Fmt.num(p.views)], ["Engagement", Fmt.num(p.eng)], ["ER", Fmt.pct(p.er)]].map(([l, v]) => `<div><span class="label-s cm">${esc(l)}</span><b>${esc(v)}</b></div>`).join("")}</div>`;
+  else h += `<div class="mini">${[["views", "Views"], ["likes", "Likes"], ["comments", tr("Komentar", "Comments")], ["shares", "Share & Repost"], ["saves", "Saves"], ["eng", "Engagement"], ["er", "ER"]].map(([k, l]) => `<div class="${S.poF.sort === k ? "hit" : ""}"><span class="label-s cm">${esc(l)}</span><b>${esc(k === "er" ? Fmt.pct(p.er) : Fmt.num(p[k]))}</b></div>`).join("")}</div>`;
   if (p.link) h += `<div><a class="linkbtn" href="${esc(p.link)}" target="_blank" rel="noopener">${tr("Lihat konten ↗", "View post ↗")}</a></div>`;
   const b = (v, l) => `<button class="tag-${v}" data-act="tag" data-id="${esc(p.id)}" data-v="${v}" aria-pressed="${cur === v}" ${S.saving ? "disabled" : ""}>${l}</button>`;
   h += `<div class="decbox"><div class="row"><span class="label-l grow">${tr("Konten ini", "This post is")}</span>${ed ? pill(tr("Belum dikirim", "Not sent yet"), "st-ADAPTED") : ""}</div>
@@ -670,30 +732,57 @@ function tagCard(p) {
   return `<article class="card p16 ${cls(p.creator)}">${h}</article>`;
 }
 /** Everything under the search box. Re-rendered on its own while typing, so the keyboard isn't interrupted. */
-function postResults() {
-  const f = S.poF, yms = postsMonths(), list = postsFound();
-  const loading = yms.some(ym => S.loading["p" + ym]), missing = yms.filter(ym => !cachedMonth(ym) && !S.loading["p" + ym]);
-  let h = `<div class="span row"><span class="label-l c2 grow" role="status">${tr(`${list.length} konten ditemukan`, `${list.length} posts found`)}</span></div>`;
+function postResults(scope) {
+  const f = S.poF, ks = postSources(), list = sortPosts(scope.filter(p => typeMatches(p, f.type)), f.sort);
+  const loading = ks.some(k => S.loading["p" + k]), missing = ks.filter(k => !sourceData(k) && !S.loading["p" + k]);
+  const pages = Math.max(1, Math.ceil(list.length / PO_PAGE)), page = Math.min(f.page, pages - 1), from = page * PO_PAGE;
+  const shown = list.slice(from, from + PO_PAGE);
+  let h = `<div class="span row"><span class="label-l c2 grow" role="status">${tr(`${Fmt.num(list.length)} konten ditemukan`, `${Fmt.num(list.length)} posts found`)}</span></div>`;
   if (loading) h += `<div class="span">${progress()}</div>`;
-  if (missing.length && !loading) h += `<div class="span">${note(tr("Belum bisa dimuat: ", "Couldn't load: ") + missing.map(ym => Fmt.ym(ym)).join(", "), true)}<div style="margin-top:8px"><button class="btn outline sm" data-act="poretry">${tr("Coba lagi", "Try again")}</button></div></div>`;
-  if (!list.length && !loading && !missing.length) h += `<div class="span">${card(empty(tr("Tidak ada konten", "No posts"), f.month !== "ALL" ? tr("Coba kata lain, atau pilih \"Semua bulan\".", "Try another word, or choose \"All months\".") : tr("Tidak ada konten yang cocok dengan pencarian ini.", "No posts match this search.")))}</div>`;
-  h += list.slice(0, f.limit).map(tagCard).join("");
-  if (list.length > f.limit) h += `<div class="span" style="text-align:center"><button class="btn outline" data-act="pomore">${tr(`Tampilkan lebih banyak (${list.length - f.limit})`, `Show more (${list.length - f.limit})`)}</button></div>`;
+  if (missing.length && !loading) h += `<div class="span">${note(tr("Belum bisa dimuat: ", "Couldn't load: ") + missing.map(k => (k.length === 4 ? k : Fmt.ym(k))).join(", "), true)}<div style="margin-top:8px"><button class="btn outline sm" data-act="poretry">${tr("Coba lagi", "Try again")}</button></div></div>`;
+  if (!list.length && !loading && !missing.length) h += `<div class="span">${card(empty(tr("Tidak ada konten", "No posts"), f.period !== "ALL" ? tr("Coba kata lain, atau pilih \"Sepanjang waktu\".", "Try another word, or choose \"Lifetime\".") : tr("Tidak ada konten yang cocok dengan pencarian ini.", "No posts match this search.")))}</div>`;
+  h += shown.map(tagCard).join("");
+  if (pages > 1) h += `<nav class="span pager" aria-label="${tr("Halaman", "Pages")}"><button class="btn outline sm" data-act="popage" data-v="${page - 1}" ${page ? "" : "disabled"}>${tr("Sebelumnya", "Previous")}</button>
+    <span class="label-m c2 num">${Fmt.num(from + 1)}–${Fmt.num(from + shown.length)} ${tr("dari", "of")} ${Fmt.num(list.length)}<br>${tr("Halaman", "Page")} ${page + 1}/${pages}</span>
+    <button class="btn outline sm" data-act="popage" data-v="${page + 1}" ${page < pages - 1 ? "" : "disabled"}>${tr("Berikutnya", "Next")}</button></nav>`;
   return h;
 }
 function postsScreen() {
   ensurePosts();
-  const f = S.poF, months = ((S.index && S.index.months) || []).map(m => m.ym);
-  const month = f.month === "ALL" ? "ALL" : postsMonths()[0];
+  const f = S.poF, scope = postsInScope(), isMonth = f.period.length === 6;
+  let counts = sectTitle(tr("Jumlah konten per jenis", "Published content by type"), f.period === "ALL" ? since() : isMonth ? Fmt.ym(f.period) : tr("Tahun ", "Year ") + f.period);
+  counts += `<div class="dedy">${chips("poy", [["ALL", tr("Sepanjang waktu", "Lifetime")]].concat(indexYears().map(y => [y, y])), f.period, true)}</div>`;
+  counts += `<div id="postcounts">${typeCounts(scope)}</div>`;
+  const months = indexYms().filter(ym => f.period === "ALL" || ym.startsWith(f.period.slice(0, 4)));
   let filter = `<label class="search"><span class="sr">${tr("Cari konten", "Search posts")}</span>${icon("search")}<input type="search" id="postq" data-act="poq" enterkeyhint="search" autocomplete="off" placeholder="${tr("Cari kata di deskripsi konten…", "Search words in post descriptions…")}" value="${esc(f.q)}"></label>`;
+  filter += `<div class="row wrap"><div class="row"><span class="label-l c2">${tr("Urutkan: ", "Sort by: ")}</span>${dropdown("pos-sort", f.sort, SORTS(), tr("Urutkan", "Sort by"))}</div>
+    <div class="row"><span class="label-l c2">${tr("Bulan: ", "Month: ")}</span>${dropdown("pom", isMonth ? f.period : "", [["", tr("Semua bulan", "All months")]].concat(months.map(m => [m, Fmt.ym(m)])), tr("Bulan", "Month"))}</div></div>`;
   filter += `<div class="${f.creator === "ANYA" ? "anya" : "dedy"}" style="display:flex;flex-direction:column;gap:8px">
     ${chips("poc", [["ALL", tr("Semua kreator", "All creators")], ["DEDY", "Dedy Irvan"], ["ANYA", "Anya"]], f.creator)}
     ${chips("pos", [["ALL", tr("Organik & Paid", "Organic & Paid")], ["ORGANIC", tr("Organik", "Organic")], ["PAID", "Paid Boost"]], f.status)}
     ${chips("pop", [["ALL", tr("Semua platform", "All platforms")]].concat(OWN.concat(["PARTNER"]).map(p => [p, Fmt.platform(p)])), f.platform)}</div>`;
-  filter += `<div class="row"><span class="label-l c2">${tr("Bulan: ", "Month: ")}</span>${dropdown("pom", month, [["ALL", tr("Semua bulan", "All months")]].concat(months.map(m => [m, Fmt.ym(m)])), tr("Bulan", "Month"))}</div>`;
+  if (f.sort === "saves" || f.sort === "shares") filter += note(tr("Sebagian besar konten YouTube tidak punya data saves dan share, jadi muncul di urutan akhir.", "Most YouTube posts have no saves or shares data, so they come last."));
   filter += note(tr("Pilih Organik atau Paid Boost di kartu konten, lalu tekan Kirim. Pilihan ini mengubah kolom METRIC STATUS di Campaign Tracker, dan rata-rata ER langsung dihitung ulang.", "Choose Organic or Paid Boost on a post, then press Send. This changes the METRIC STATUS column in the Campaign Tracker, and the average ER is recalculated right away."));
-  const hdr = header({ title: tr("Konten Tayang", "Published Posts"), subtitle: tr("Cari konten dan tandai Organik atau Paid Boost", "Search posts and tag them Organic or Paid Boost") });
-  return hdr + `<main class="page">${card(filter)}<div class="ideas" id="postresults">${postResults()}</div><div style="height:${Object.keys(S.tags).length ? 72 : 0}px"></div></main>`;
+  const hdr = header({ title: tr("Konten Tayang", "Published Posts"), subtitle: tr("Jumlah per jenis, peringkat, dan tanda Organik / Paid Boost", "Counts by type, rankings, and Organic / Paid Boost tags") });
+  return hdr + `<main class="page">${card(counts)}${card(filter)}<div class="ideas" id="postresults">${postResults(scope)}</div><div style="height:${Object.keys(S.tags).length ? 72 : 0}px"></div></main>`;
+}
+/** Home: published content by type, per year and lifetime. Uses only the index, so it adds no download. */
+function contentCountsCard() {
+  const months = (S.index && S.index.months) || [];
+  if (!months.length) return "";
+  const years = indexYears().slice(0, 3), cols = years.concat("ALL");
+  const typed = !!libYears();
+  const data = cols.map(y => {
+    if (typed) return libCounts(y, "ALL");
+    const ms = months.filter(m => y === "ALL" || m.ym.startsWith(y)); // engine before 1.5.0: totals only
+    return { OTHER: ms.reduce((n, m) => n + (m.contents || 0), 0), STORY: ms.reduce((n, m) => n + (m.stories || 0), 0) };
+  });
+  const all = data[data.length - 1];
+  const rows = (typed ? TYPE_ORDER.filter(t => t !== "STORY" && all[t]) : []).map(t => [Fmt.type(t), ...data.map(d => Fmt.num(d[t] || 0))]);
+  rows.push([tr("Total di luar Story", "Total excl. Stories"), ...data.map(d => Fmt.num(noStory(d)))], ["Story", ...data.map(d => Fmt.num(d.STORY || 0))]);
+  return card(sectTitle(tr("Konten tayang per jenis", "Published content by type"), since() + " · " + "Dedy & Anya") +
+    table(`1.4fr ${cols.map(() => "1fr").join(" ")}`, years.concat(tr("Total", "Lifetime")), rows, { boldLast: true }) +
+    `<div><button class="btn outline" data-act="allposts">${tr("Lihat & urutkan semua konten ›", "See & sort all posts ›")}</button></div>`);
 }
 
 /* ---------------- screens: compare ---------------- */
@@ -927,7 +1016,8 @@ async function connect(url, code) {
 function signOut(msg) {
   ["code", "index", "ideas", "log", "edits", "tags"].forEach(LS.del);
   LS.get("mkeys", []).forEach(k => LS.del("m:" + k)); LS.del("mkeys");
-  Object.assign(S, { code: "", index: null, ideas: null, log: null, months: {}, edits: {}, tags: {}, poReq: {}, setupError: msg || null });
+  LS.get("libkeys", []).forEach(k => LS.del("lib:" + k)); LS.del("libkeys");
+  Object.assign(S, { code: "", index: null, ideas: null, log: null, months: {}, libs: {}, edits: {}, tags: {}, poReq: {}, setupError: msg || null });
   render();
 }
 
@@ -988,11 +1078,11 @@ document.addEventListener("click", e => {
     case "rankp": { const k = route().creator; if (k) { S.rankP[k] = v; render(); } break; }
     case "postp": case "postt": { const k = route().creator; if (k) { const f = S.postF[k]; if (act === "postp") f.platform = v; else f.type = v; f.limit = 30; render(); } break; }
     case "postmore": { const k = route().creator; if (k) { S.postF[k].limit += 30; render(); } break; }
-    case "paid": e.preventDefault(); openPaid(v); break; // it sits inside the creator card's link
-    case "poc": S.poF.creator = v; S.poF.limit = 30; render(); break;
-    case "pos": S.poF.status = v; S.poF.limit = 30; render(); break;
-    case "pop": S.poF.platform = v; S.poF.limit = 30; render(); break;
-    case "pomore": S.poF.limit += 30; render(); break;
+    case "paid": e.preventDefault(); openPosts({ creator: v, status: "PAID", period: S.selectedYm || "ALL" }); break; // it sits inside the creator card's link
+    case "allposts": openPosts({}); break;
+    case "poc": case "pos": case "pop": case "pot": case "poy":
+      S.poF[{ poc: "creator", pos: "status", pop: "platform", pot: "type", poy: "period" }[act]] = v; S.poF.page = 0; render(); break;
+    case "popage": S.poF.page = +v; render(); document.getElementById("postresults").scrollIntoView(); break;
     case "poretry": S.poReq = {}; render(); break;
     case "tag": setTag(b.dataset.id, v); render(); break;
     case "tagdiscard": S.tags = {}; LS.set("tags", S.tags); render(); break;
@@ -1018,14 +1108,17 @@ document.addEventListener("change", e => {
   if (act === "month") { S.selectedYm = el.value; render(); loadMonth(el.value); }
   else if (act === "cmpa") { S.cmpA = el.value; render(); }
   else if (act === "cmpb") { S.cmpB = el.value; render(); }
-  else if (act === "pom") { S.poF.month = el.value; S.poF.limit = 30; render(); }
+  else if (act === "pom") { S.poF.period = el.value || S.poF.period.slice(0, 4); S.poF.page = 0; render(); }
+  else if (act === "pos-sort") { S.poF.sort = el.value; S.poF.page = 0; render(); }
   else if (act === "idm") { S.idF.month = el.value; S.idF.limit = 40; render(); }
 });
 document.addEventListener("input", e => {
   const el = e.target;
   if (el.dataset && el.dataset.act === "poq") {
-    S.poF.q = el.value; S.poF.limit = 30;
-    document.getElementById("postresults").innerHTML = postResults();
+    S.poF.q = el.value; S.poF.page = 0;
+    const scope = postsInScope();
+    document.getElementById("postcounts").innerHTML = typeCounts(scope);
+    document.getElementById("postresults").innerHTML = postResults(scope);
   } else if (el.dataset && el.dataset.act === "note") {
     const id = el.dataset.id, idea = ideaById(id);
     const cur = S.edits[id] || { decision: (idea && idea.decision && idea.decision.status) || null };
