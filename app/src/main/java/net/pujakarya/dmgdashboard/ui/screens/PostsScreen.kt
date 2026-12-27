@@ -25,11 +25,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -37,11 +34,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,7 +60,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -94,6 +88,7 @@ import net.pujakarya.dmgdashboard.ui.components.FilterSheet
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
 import net.pujakarya.dmgdashboard.ui.components.Pill
 import net.pujakarya.dmgdashboard.ui.components.ScreenHeader
+import net.pujakarya.dmgdashboard.ui.components.SearchField
 import net.pujakarya.dmgdashboard.ui.components.SectionCard
 import net.pujakarya.dmgdashboard.ui.components.TextLink
 import net.pujakarya.dmgdashboard.ui.theme.Neutral
@@ -211,22 +206,7 @@ fun PostsScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
             item(key = "filter", span = { GridItemSpan(maxLineSpan) }) {
                 val focus = LocalFocusManager.current
                 SectionCard {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it; set(f.copy(query = it)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(50),
-                        placeholder = { Text(tr("Cari konten…", "Search posts…")) },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) IconButton(onClick = { query = ""; set(f.copy(query = "")) }) {
-                                Icon(Icons.Default.Clear, contentDescription = tr("Hapus pencarian", "Clear search"))
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-                    )
+                    SearchField(query, tr("Cari konten…", "Search posts…")) { query = it; set(f.copy(query = it)) }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FilterButton(on.size) { focus.clearFocus(); sheet = true }
                         DropdownPill(
