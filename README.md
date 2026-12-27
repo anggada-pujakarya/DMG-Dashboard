@@ -110,6 +110,8 @@ Engine 1.5.0 prepares one small file per year for this. With an older engine the
 Tapping *Paid Boost avg ER* opens that creator's paid posts. Tags are written to `METRIC STATUS` in the Campaign Tracker and
 the month's numbers are recalculated right away (AI notes follow at the next update). Needs engine 1.4.0 or newer.
 
+**Ideas search** (app and website): finds ideas by words in the title, category, format, angle, note or YouTube Shop Tag / Gear.
+
 1. Update the engine: paste the new [`backend/Code.gs`](backend/Code.gs) into Apps Script →
    **Deploy → Manage deployments → Edit (pencil) → Version: New version → Deploy**. The web app URL stays the same.
 2. Repo → **Settings → Pages → Build and deployment → Source: GitHub Actions** (once).

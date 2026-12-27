@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import net.pujakarya.dmgdashboard.AppViewModel
 import net.pujakarya.dmgdashboard.UiState
@@ -43,6 +44,7 @@ import net.pujakarya.dmgdashboard.data.Creators
 import net.pujakarya.dmgdashboard.data.Idea
 import net.pujakarya.dmgdashboard.data.IdeaChange
 import net.pujakarya.dmgdashboard.ui.Fmt
+import net.pujakarya.dmgdashboard.ui.Lang
 import net.pujakarya.dmgdashboard.ui.Links
 import net.pujakarya.dmgdashboard.ui.LocalLang
 import net.pujakarya.dmgdashboard.ui.components.ActiveFilter
@@ -56,6 +58,7 @@ import net.pujakarya.dmgdashboard.ui.components.LegendRow
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
 import net.pujakarya.dmgdashboard.ui.components.Pill
 import net.pujakarya.dmgdashboard.ui.components.ScreenHeader
+import net.pujakarya.dmgdashboard.ui.components.SearchField
 import net.pujakarya.dmgdashboard.ui.components.SectionCard
 import net.pujakarya.dmgdashboard.ui.components.SectionTitle
 import net.pujakarya.dmgdashboard.ui.components.Segment
@@ -77,6 +80,13 @@ private fun statusColor(s: String) = when (s) {
     else -> androidx.compose.ui.graphics.Color(0xFFCBD5E1)
 }
 
+/** Every search word must appear somewhere in the idea's own text. The website searches the same fields. */
+private fun Idea.has(words: List<String>, lang: Lang): Boolean {
+    if (words.isEmpty()) return true
+    val text = (listOf(title, rubric, format, angle, note.text(lang)) + gear).filterNotNull().joinToString(" ")
+    return words.all { text.contains(it, ignoreCase = true) }
+}
+
 @Composable
 fun IdeasScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
     val lang = LocalLang.current
@@ -84,13 +94,16 @@ fun IdeasScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
     var creator by rememberSaveable { mutableStateOf("ALL") }
     var month by rememberSaveable { mutableStateOf("ALL") }
     var status by rememberSaveable { mutableStateOf("ALL") }
+    var query by rememberSaveable { mutableStateOf("") }
     var limit by rememberSaveable { mutableIntStateOf(40) }
     var sheet by rememberSaveable { mutableStateOf(false) }
     val allMonthsLabel = tr("Semua bulan", "All months")
     val months = listOf("ALL") + ideas.mapNotNull { it.proposedYm }.distinct().sortedDescending()
     val base = ideas.filter { (creator == "ALL" || it.creator == creator) && (month == "ALL" || it.proposedYm == month) }
-    val filtered = base.filter { status == "ALL" || it.status == status }
+    val words = query.split(Regex("\\s+")).filter { it.isNotBlank() }
+    val filtered = base.filter { (status == "ALL" || it.status == status) && it.has(words, lang) }
         .sortedWith(compareByDescending<Idea> { it.proposedYm ?: "" }.thenBy { STATUSES.indexOf(it.status) })
+    // keeps the search words
     val clear = { creator = "ALL"; month = "ALL"; status = "ALL"; limit = 40 }
     val on = buildList {
         if (month != "ALL") add(ActiveFilter(Fmt.ym(month, lang)) { month = "ALL"; limit = 40 })
@@ -121,9 +134,11 @@ fun IdeasScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
+                val focus = LocalFocusManager.current
                 SectionCard {
+                    SearchField(query, tr("Cari ide…", "Search ideas…")) { query = it; limit = 40 }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        FilterButton(on.size) { sheet = true }
+                        FilterButton(on.size) { focus.clearFocus(); sheet = true }
                         Text(
                             if (filtered.size == ideas.size) tr("${ideas.size} ide", "${ideas.size} ideas") else tr("${filtered.size} dari ${ideas.size} ide", "${filtered.size} of ${ideas.size} ideas"),
                             style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary, modifier = Modifier.align(Alignment.CenterVertically),
@@ -133,15 +148,31 @@ fun IdeasScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
                     if (state.ideasLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
-            item(span = { GridItemSpan(maxLineSpan) }) { IdeaSummary(base) }
+            // While searching the summary steps aside, so the matches sit right below the search box.
+            if (words.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { IdeaSummary(base) }
             if (ideas.isEmpty() && !state.ideasLoading) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     SectionCard { EmptyState(tr("Belum ada data ide", "No idea data yet"), tr("Engine belum memproses file Content Ideas.", "The engine hasn't processed the Content Ideas files yet.")) }
                 }
             }
+            if (ideas.isNotEmpty() && filtered.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    SectionCard {
+                        EmptyState(
+                            tr("Tidak ada ide", "No ideas"),
+                            when {
+                                words.isEmpty() -> tr("Tidak ada ide yang cocok dengan filter ini.", "No ideas match these filters.")
+                                on.isNotEmpty() -> tr("Coba kata lain, atau hapus filter.", "Try another word, or remove the filters.")
+                                else -> tr("Tidak ada ide yang cocok dengan pencarian ini.", "No ideas match this search.")
+                            },
+                        )
+                    }
+                }
+            }
             items(filtered.take(limit), key = { it.id }) { idea ->
                 IdeaCard(
                     idea, state.ideaEdits[idea.id],
+                    showAngle = idea.angle?.let { a -> words.any { a.contains(it, ignoreCase = true) } } == true,
                     onStatus = { st -> vm.editIdea(idea.id, st, null) },
                     onLink = { l -> vm.editIdea(idea.id, null, l) },
                 )
@@ -197,7 +228,7 @@ private fun IdeaSummary(ideas: List<Idea>) {
 }
 
 @Composable
-private fun IdeaCard(idea: Idea, edit: IdeaChange?, onStatus: (String) -> Unit, onLink: (String) -> Unit) {
+private fun IdeaCard(idea: Idea, edit: IdeaChange?, showAngle: Boolean, onStatus: (String) -> Unit, onLink: (String) -> Unit) {
     val lang = LocalLang.current
     val ctx = LocalContext.current
     val pal = paletteFor(idea.creator)
@@ -214,6 +245,8 @@ private fun IdeaCard(idea: Idea, edit: IdeaChange?, onStatus: (String) -> Unit, 
                 (idea.executedYm?.let { tr("  →  Tayang: ", "  →  Published: ") + Fmt.ym(it, lang, short = true) } ?: ""),
             style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary,
         )
+        // only when the search matched it, so it's clear why this idea was found
+        if (showAngle) idea.angle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary) }
         idea.note.text(lang)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Neutral.Text) }
         val shown = edit?.status ?: idea.status
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

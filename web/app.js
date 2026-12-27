@@ -14,7 +14,7 @@ const LS = {
 const CFG = window.DMG_CONFIG || {};
 // Posts screen: period is "ALL" (lifetime), a year "2026" or a month "202612"; type "ALL" leaves Stories out
 const PO_DEFAULT = { creator: "ALL", status: "ALL", platform: "ALL", type: "ALL", period: "ALL", gadgets: [], q: "", sort: "date", page: 0 };
-const ID_DEFAULT = { creator: "ALL", status: "ALL", decision: "ALL", month: "ALL", limit: 40 };
+const ID_DEFAULT = { creator: "ALL", status: "ALL", decision: "ALL", month: "ALL", limit: 40, q: "" };
 const PO_PAGE = 25;
 const S = {
   lang: LS.get("lang", "id"),
@@ -714,9 +714,10 @@ const SORTS = () => [["date", tr("Terbaru", "Most recent")], ["er", tr("ER terti
   ["likes", tr("Likes terbanyak", "Most likes")], ["comments", tr("Komentar terbanyak", "Most comments")], ["saves", tr("Saves terbanyak", "Most saves")],
   ["shares", tr("Share & Repost terbanyak", "Most shares & reposts")], ["eng", tr("Engagement tertinggi", "Highest engagement")]];
 const typeMatches = (p, type) => (type === "ALL" ? p.type !== "STORY" : p.type === type);
+const searchWords = q => q.toLowerCase().split(/\s+/).filter(Boolean);
 /** Every filter except the content type, so the type counts always match the list below them. */
 function postsInScope(skipGadgets) {
-  const f = S.poF, words = f.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const f = S.poF, words = searchWords(f.q);
   return postSources().flatMap(k => (sourceData(k) || {}).posts || []).filter(p => {
     if (f.period !== "ALL" && !p.id.startsWith(f.period)) return false;
     if (f.creator !== "ALL" && p.creator !== f.creator) return false;
@@ -797,10 +798,11 @@ function postFilters() {
   f.gadgets.forEach(g => out.push(["gadgets", g, gadgetLabel(g)]));
   return out;
 }
+const searchBox = (id, act, q, label) => `<label class="search"><span class="sr">${label}</span>${icon("search")}<input type="search" id="${id}" data-act="${act}" enterkeyhint="search" autocomplete="off" placeholder="${label}…" value="${esc(q)}"></label>`;
 function postsScreen() {
   ensurePosts();
   const f = S.poF, scope = postsInScope(), on = postFilters();
-  let filter = `<label class="search"><span class="sr">${tr("Cari konten", "Search posts")}</span>${icon("search")}<input type="search" id="postq" data-act="poq" enterkeyhint="search" autocomplete="off" placeholder="${tr("Cari konten…", "Search posts…")}" value="${esc(f.q)}"></label>`;
+  let filter = searchBox("postq", "poq", f.q, tr("Cari konten", "Search posts"));
   filter += `<div class="bar">${filterButton("posts", on.length)}${dropdown("pos-sort", f.sort, SORTS(), tr("Urutkan", "Sort by"))}</div>`;
   filter += activeFilters(on);
   if (f.sort === "saves" || f.sort === "shares") filter += note(tr("Sebagian besar konten YouTube tidak punya data saves dan share, jadi muncul di urutan akhir.", "Most YouTube posts have no saves or shares data, so they come last."));
@@ -964,12 +966,19 @@ const decisionOf = i => (S.edits[i.id] ? S.edits[i.id].decision : (i.decision &&
 const savedDecision = i => (i.decision && i.decision.status) || "PENDING";
 const statusOf = i => (STATUSES.includes(i.status) ? i.status : "PENDING");
 const ideaMonths = () => ["ALL"].concat([...new Set(((S.ideas && S.ideas.ideas) || []).map(i => i.proposedYm).filter(Boolean))].sort().reverse());
-/** base = the creator and month chosen (for the summaries); list = also the status and decision. */
+/** Every search word must appear somewhere in the text shown on the idea card. */
+function ideaHas(i, words) {
+  if (!words.length) return true;
+  const text = [i.title, i.rubric, i.format, i.angle, bi(i.note)].concat(i.gear || []).filter(Boolean).join(" ").toLowerCase();
+  return words.every(w => text.includes(w));
+}
+/** base = the creator and month chosen (for the summaries); list = also the status, decision and search words. */
 function ideasShown() {
   const f = S.idF, order = ["PENDING"].concat(DECISIONS);
   if (!ideaMonths().includes(f.month)) f.month = "ALL";
   const base = ((S.ideas && S.ideas.ideas) || []).filter(i => (f.creator === "ALL" || i.creator === f.creator) && (f.month === "ALL" || i.proposedYm === f.month));
-  const list = base.filter(i => (f.status === "ALL" || statusOf(i) === f.status) && (f.decision === "ALL" || savedDecision(i) === f.decision))
+  const words = searchWords(f.q);
+  const list = base.filter(i => (f.status === "ALL" || statusOf(i) === f.status) && (f.decision === "ALL" || savedDecision(i) === f.decision) && ideaHas(i, words))
     .sort((a, b) => (b.proposedYm || "").localeCompare(a.proposedYm || "") || order.indexOf(savedDecision(a)) - order.indexOf(savedDecision(b)) || (a.creator || "").localeCompare(b.creator || ""));
   return { base, list };
 }
@@ -981,17 +990,27 @@ function ideaFilters() {
   if (f.decision !== "ALL") out.push(["decision", "", tr("Keputusan: ", "Decision: ") + Fmt.decision(f.decision)]);
   return out;
 }
-function ideasScreen() {
-  const ideas = (S.ideas && S.ideas.ideas) || [], f = S.idF;
-  const { base, list } = ideasShown(), on = ideaFilters();
-  const filter = `<div class="row">${filterButton("ideas", on.length)}<span class="body-s c2 grow" role="status">${list.length === ideas.length ? tr(`${ideas.length} ide`, `${ideas.length} ideas`) : tr(`${list.length} dari ${ideas.length} ide`, `${list.length} of ${ideas.length} ideas`)}</span></div>${activeFilters(on)}${S.loading.ideas ? progress() : ""}`;
-  let h = `<div class="span">${card(filter)}</div>${statusSummary(base)}${decisionSummary(base)}`;
+function ideaCount(list) {
+  const all = ((S.ideas && S.ideas.ideas) || []).length;
+  return list.length === all ? tr(`${all} ide`, `${all} ideas`) : tr(`${list.length} dari ${all} ide`, `${list.length} of ${all} ideas`);
+}
+/** Everything under the search box. While searching the summaries step aside, so the matches sit right below the box. */
+function ideaResults({ base, list }) {
+  const ideas = (S.ideas && S.ideas.ideas) || [], f = S.idF, searching = !!f.q.trim();
+  let h = searching ? "" : statusSummary(base) + decisionSummary(base);
   if (!ideas.length && !S.loading.ideas) h += `<div class="span">${card(empty(tr("Belum ada data ide", "No idea data yet"), tr("Engine belum memproses file Content Ideas.", "The engine hasn't processed the Content Ideas files yet.")))}</div>`;
-  else if (ideas.length && !list.length) h += `<div class="span">${card(empty(tr("Tidak ada ide", "No ideas"), tr("Tidak ada ide yang cocok dengan filter ini.", "No ideas match these filters.")))}</div>`;
+  else if (ideas.length && !list.length) h += `<div class="span">${card(empty(tr("Tidak ada ide", "No ideas"), !searching ? tr("Tidak ada ide yang cocok dengan filter ini.", "No ideas match these filters.")
+    : ideaFilters().length ? tr("Coba kata lain, atau hapus filter.", "Try another word, or remove the filters.") : tr("Tidak ada ide yang cocok dengan pencarian ini.", "No ideas match this search.")))}</div>`;
   h += list.slice(0, f.limit).map(ideaCard).join("");
   if (list.length > f.limit) h += `<div class="span" style="text-align:center"><button class="btn outline" data-act="idmore">${tr(`Tampilkan lebih banyak (${list.length - f.limit})`, `Show more (${list.length - f.limit})`)}</button></div>`;
+  return h;
+}
+function ideasScreen() {
+  const shown = ideasShown(), on = ideaFilters();
+  const filter = searchBox("ideaq", "idq", S.idF.q, tr("Cari ide", "Search ideas")) +
+    `<div class="row">${filterButton("ideas", on.length)}<span class="body-s c2 grow" id="ideacount" role="status">${ideaCount(shown.list)}</span></div>${activeFilters(on)}${S.loading.ideas ? progress() : ""}`;
   const hdr = header({ title: "Content Ideas", subtitle: tr("Usulan ide untuk Dedy & Anya. Pilih keputusan Anda untuk setiap ide.", "Ideas proposed for Dedy & Anya. Choose your decision for each idea.") });
-  return hdr + `<main class="page"><div class="ideas">${h}</div><div style="height:${Object.keys(S.edits).length ? 72 : 0}px"></div></main>`;
+  return hdr + `<main class="page">${card(filter)}<div class="ideas" id="idearesults">${ideaResults(shown)}</div><div style="height:${Object.keys(S.edits).length ? 72 : 0}px"></div></main>`;
 }
 /** One bar per creator, split by valueOf(idea). */
 function ideaBars(ideas, order, valueOf, colors, label) {
@@ -1153,11 +1172,11 @@ function render() {
   document.getElementById("bottom").innerHTML = navHtml;
   // keep focus and caret in a note box across re-renders
   const ae = document.activeElement;
-  const keep = ae && ae.dataset && (ae.dataset.act === "note" || ae.dataset.act === "poq") ? { id: ae.dataset.id, s: ae.selectionStart, e: ae.selectionEnd } : null;
+  const keep = ae && ae.dataset && ["note", "poq", "idq"].includes(ae.dataset.act) ? { id: ae.dataset.id, box: ae.id, s: ae.selectionStart, e: ae.selectionEnd } : null;
   const html = r.creator ? creatorScreen(r.creator) : r.tab === "posts" ? postsScreen() : r.tab === "compare" ? compareScreen() : r.tab === "ideas" ? ideasScreen() : r.tab === "settings" ? settingsScreen() : homeScreen();
   view.innerHTML = html;
   if (keep) {
-    const el = keep.id ? view.querySelector(`textarea[data-act="note"][data-id="${CSS.escape(keep.id)}"]`) : document.getElementById("postq");
+    const el = keep.id ? view.querySelector(`textarea[data-act="note"][data-id="${CSS.escape(keep.id)}"]`) : document.getElementById(keep.box);
     if (el) { el.focus(); try { el.setSelectionRange(keep.s, keep.e); } catch (e) {} }
   }
   const key = r.tab + (r.creator || "");
@@ -1194,7 +1213,7 @@ document.addEventListener("click", e => {
     case "allgadgets": S.allGadgets = !S.allGadgets; renderSheet(); break;
     case "unfilter": { const k = b.dataset.k; setFilter(k, k === "gadgets" ? S.poF.gadgets.filter(g => g !== v) : "ALL"); break; }
     case "clearfilters": // keeps the search words, content type and order
-      if (route().tab === "ideas") S.idF = { ...ID_DEFAULT }; else S.poF = { ...PO_DEFAULT, q: S.poF.q, sort: S.poF.sort, type: S.poF.type };
+      if (route().tab === "ideas") S.idF = { ...ID_DEFAULT, q: S.idF.q }; else S.poF = { ...PO_DEFAULT, q: S.poF.q, sort: S.poF.sort, type: S.poF.type };
       render(); break;
     case "popage": S.poF.page = +v; render(); document.getElementById("postresults").scrollIntoView(); break;
     case "poretry": S.poReq = {}; render(); break;
@@ -1232,6 +1251,11 @@ document.addEventListener("input", e => {
     const scope = postsInScope();
     document.getElementById("postcounts").innerHTML = typeCounts(scope);
     document.getElementById("postresults").innerHTML = postResults(scope);
+  } else if (el.dataset && el.dataset.act === "idq") {
+    S.idF.q = el.value; S.idF.limit = ID_DEFAULT.limit;
+    const shown = ideasShown();
+    document.getElementById("ideacount").textContent = ideaCount(shown.list);
+    document.getElementById("idearesults").innerHTML = ideaResults(shown);
   } else if (el.dataset && el.dataset.act === "note") {
     const id = el.dataset.id, idea = ideaById(id);
     const cur = S.edits[id] || { decision: (idea && idea.decision && idea.decision.status) || null };
