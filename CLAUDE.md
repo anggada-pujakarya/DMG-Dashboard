@@ -9,17 +9,14 @@
   - `node backend/test/engine.e2e.test.js`
   - `node --check web/app.js`
   - `./gradlew assembleDebug` (JDK 17)
-- **App and website match.** A change to one goes in the other. Status rules live only in `Code.gs`, gadget rules only in `web/gadgets.json`.
-  The website is plain HTML/CSS/JS with no build step; pass Sheet text through `esc()`.
 - **Fold8.** Check folded (bottom bar, one column) and unfolded (navigation rail, two panes). Use `TwoPane` so nothing sits on the crease.
-  Show all text in full, never cut or shortened (`FitText`, `TextLink`, `Modifier.tapArea`). Keep screens uncluttered.
 - **ID/EN.** Every user-facing string has both, Indonesian first: `tr("Ringkasan", "Summary")` in Kotlin and JS.
   Indonesian is the default. Format numbers and dates with `Fmt`.
 - **Releases.** Each part ships separately:
   - Website: merging `web/` changes to `main` publishes it.
-  - App: Actions → **Release APK** → a version higher than the last. Phones update from GitHub Releases. Show previews of new screens to the owner first.
+  - App: Actions → **Release APK** → a version higher than the last. Phones update from GitHub Releases.
   - Engine: bump `ENGINE_VERSION`; the owner pastes `Code.gs` into Apps Script and deploys a **new version** of the existing deployment.
-    Merging doesn't update it, so the app and website must still work with the older engine.
+    Merging doesn't update it.
 
 ## Never change
 
