@@ -562,6 +562,93 @@ function sheetCta(m) {
   return card(sectTitle(tr("Rekap lengkap", "Full recap"), tr("Semua konten tayang ", "Every published post for ") + Fmt.ym(m.ym) + tr(" ada di Campaign Tracker.", " is in the Campaign Tracker.")) +
     `<div><a class="btn outline" href="${esc(m.sheetUrl)}" target="_blank" rel="noopener">${tr("Buka ", "Open ")}Campaign Tracker ${esc(m.ym)}${tr(" di Google Sheets ↗", " in Google Sheets ↗")}</a></div>`);
 }
+/* ---------------- home: compared with last month, and goals ---------------- */
+let GOALS = [];
+async function loadGoals() {
+  try { GOALS = (await (await fetch("goals.json", { cache: "no-cache" })).json()).periods || []; render(); }
+  catch (e) { /* the goals card stays hidden */ }
+}
+const prevYm = ym => { const y = +ym.slice(0, 4), m = +ym.slice(4); return m === 1 ? `${y - 1}12` : String(y * 100 + m - 1); };
+const monthDays = ym => new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(4), 0)).getUTCDate();
+const prevTried = new Set();
+/** Loads the month before the chosen one, once per tracker update, so a failed download is not retried in a loop. */
+function ensurePrevMonth(ym) {
+  const ref = ((S.index && S.index.months) || []).find(m => m.ym === prevYm(ym));
+  if (!ref) return null;
+  const key = ref.ym + "|" + ref.updatedAt;
+  if (!prevTried.has(key)) { prevTried.add(key); setTimeout(() => loadMonth(ref.ym)); }
+  return cachedMonth(ref.ym);
+}
+/** Days of the month the numbers cover: up to the last measured post while the month is running, else the whole month. Same rule as daysCovered_ in Code.gs. */
+function daysCovered(m) {
+  const running = (m.generatedAt || "").slice(0, 7).replace("-", "") === m.ym;
+  if (!running) return monthDays(m.ym);
+  const last = (m.posts || []).filter(p => isNum(p.views) && p.type !== "STORY").reduce((d, p) => (p.date > d ? p.date : d), "");
+  return last ? +last.slice(8, 10) : 0;
+}
+const MIN_DAYS = 7; // fewer days than this say nothing about a month
+function paceOf(m, key) {
+  const c = creatorOf(m, key), o = c && c.metrics.total && c.metrics.total.organic, days = daysCovered(m);
+  if (!o || !days) return null;
+  return { viewsDay: isNum(o.views) ? o.views / days : null, engDay: isNum(o.engagements) ? o.engagements / days : null,
+    viewsPost: isNum(o.views) && o.measured > 0 ? o.views / o.measured : null, er: o.avgEr };
+}
+/** Whole percent, rounded the same way as the headline above the table. */
+function change(a, b) {
+  const n = Math.round((b - a) / a * 100);
+  return n === 0 ? ["0%", "flat"] : [(n > 0 ? "▲" : "▼") + Math.abs(n) + "%", n > 0 ? "up" : "down"];
+}
+function versusBlock(m, prev, key) {
+  const a = paceOf(prev, key), b = paceOf(m, key);
+  let h = `<div class="title-s on">${esc(Fmt.creator(key))}</div>`;
+  if (!a || !b || !isNum(a.viewsDay) || !isNum(b.viewsDay)) return `<div class="vs ${cls(key)}">${h}<div class="body-s c2">${tr("Data belum cukup untuk dibandingkan.", "Not enough data to compare yet.")}</div></div>`;
+  const ch = a.viewsDay > 0 ? (b.viewsDay - a.viewsDay) / a.viewsDay * 100 : null, last = Fmt.ym(prev.ym);
+  const n = isNum(ch) ? Math.round(Math.abs(ch)) : 0;
+  if (daysCovered(m) < MIN_DAYS) h += `<div class="verdict flat">${tr("Masih terlalu awal untuk dinilai", "Too early to judge")}</div>`;
+  else if (isNum(ch)) h += `<div class="verdict ${n < 5 ? "flat" : ch > 0 ? "up" : "down"}">${n < 5 ? tr(`Views hampir sama dengan ${last}`, `Views about the same as ${last}`)
+    : ch > 0 ? tr(`▲ Views naik ${n}% dari ${last}`, `▲ Views up ${n}% on ${last}`) : tr(`▼ Views turun ${n}% dari ${last}`, `▼ Views down ${n}% on ${last}`)}</div>`;
+  const rows = [[tr("Views per hari", "Views per day"), "viewsDay", "num"], [tr("Views per konten", "Views per post"), "viewsPost", "num"],
+    [tr("Engagement per hari", "Engagement per day"), "engDay", "num"], [tr("Rata-rata ER", "Average ER"), "er", "pct"]];
+  const f = (kind, v) => (!isNum(v) ? "-" : kind === "pct" ? Fmt.pct(v) : Fmt.compact(Math.round(v)));
+  h += `<div class="tbl" style="--cols:1.5fr 1fr 1fr .9fr"><div class="tr head"><span></span><span class="r">${esc(Fmt.ym(prev.ym, true))}</span><span class="r">${esc(Fmt.ym(m.ym, true))}</span><span class="r">Δ</span></div>${rows.map(([l, k, kind], i) => {
+    const [dt, dc] = kind === "pct" || !(a[k] > 0) || !isNum(b[k]) ? delta(kind, a[k], b[k]) : change(a[k], b[k]);
+    return `<div class="tr ${i % 2 ? "alt" : ""}"><span>${esc(l)}</span><span class="r">${esc(f(kind, a[k]))}</span><span class="r semi">${esc(f(kind, b[k]))}</span><span class="r ${dc}">${esc(dt)}</span></div>`;
+  }).join("")}</div>`;
+  return `<div class="vs ${cls(key)}">${h}</div>`;
+}
+function versusCard(m) {
+  const prev = ensurePrevMonth(m.ym);
+  if (!prev) return "";
+  const days = daysCovered(m), all = monthDays(m.ym);
+  let h = sectTitle(tr("Dibanding bulan lalu", "Compared with last month"), tr("Hanya konten organik, tanpa Paid Boost", "Organic posts only, without Paid Boost"));
+  h += `<div class="two">${CREATORS.map(k => versusBlock(m, prev, k)).join("")}</div>`;
+  if (days < all) h += `<div class="body-s cm">${tr(`Data ${Fmt.ym(m.ym)} baru mencakup ${days} dari ${all} hari, jadi dibandingkan per hari. Views konten baru masih bisa bertambah.`,
+    `${Fmt.ym(m.ym)} covers ${days} of ${all} days so far, so totals are compared per day. Newer posts can still gain views.`)}</div>`;
+  return card(h);
+}
+function goalValue(g, m) {
+  if (g.kind === "SAVES") {
+    const v = CREATORS.flatMap(k => ((creatorOf(m, k) || { metrics: {} }).metrics.byPlatform || []).filter(p => g.platforms.includes(p.platform)).map(p => p.metrics.organic && p.metrics.organic.saves)).filter(isNum);
+    return { v: v.length ? v.reduce((a, b) => a + b, 0) : null, c: "var(--primary)", l: tr("Saves bulan ini, ", "Saves this month, ") + g.platforms.map(Fmt.platform).join(" + "), hint: tr("Dedy + Anya, organik", "Dedy + Anya, organic") };
+  }
+  const f = ((creatorOf(m, g.creator) || {}).followers || []).find(x => x.platform === g.platform);
+  const on = (m.posts || []).filter(p => p.creator === g.creator && p.platform === g.platform && isNum(p.followers)).reduce((d, p) => (p.date > d ? p.date : d), "");
+  return { v: f && isNum(f.end) ? f.end : null, k: g.creator, c: "var(--s0)", l: tr(`${g.platform === "YT" ? "Subscriber" : "Followers"} ${Fmt.platform(g.platform)} ${Fmt.creatorShort(g.creator)}`, `${Fmt.creatorShort(g.creator)}'s ${Fmt.platform(g.platform)} ${g.platform === "YT" ? "subscribers" : "followers"}`), hint: on ? tr("tercatat ", "recorded ") + Fmt.date(on) : "" };
+}
+function goalsCard(m) {
+  const p = GOALS.find(x => m.ym >= x.from && m.ym <= x.to);
+  if (!p) return "";
+  return card(sectTitle(tr("Progres target", "Progress towards goals"), tr(p.id, p.en)) + `<div class="goals">${p.goals.map(g => {
+    const x = goalValue(g, m), has = isNum(x.v), done = has && x.v >= g.target;
+    const pct = has ? Math.min(100, Math.floor(x.v / g.target * 1000) / 10) : 0;
+    return `<div class="goal ${x.k ? cls(x.k) : ""}"><div class="label-l">${esc(x.l)}</div>
+      <div><span class="gv">${esc(has ? Fmt.num(x.v) : "-")}</span> <span class="body-s c2">${tr("dari ", "of ")}${esc(Fmt.num(g.target))}</span></div>
+      <div class="gbar" role="progressbar" aria-label="${esc(x.l)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%;background:${x.c}"></span></div>
+      <div class="body-s ${done ? "up" : ""}">${!has ? tr("Belum tercatat bulan ini", "Not recorded this month yet") : done ? tr("Target tercapai", "Goal reached") : `${nf(0, 1).format(pct)}% · ${tr("kurang ", "")}${esc(Fmt.num(g.target - x.v))}${tr("", " to go")}`}</div>
+      <div class="body-s cm">${esc(x.hint)}</div></div>`;
+  }).join("")}</div>`);
+}
+
 function homeScreen() {
   const months = (S.index && S.index.months) || [];
   const curSuffix = tr(" (berjalan)", " (current)");
@@ -572,7 +659,7 @@ function homeScreen() {
   body += syncCard();
   const m = S.selectedYm ? cachedMonth(S.selectedYm) : null;
   if (m) {
-    body += keySummary(m);
+    body += versusCard(m) + goalsCard(m) + keySummary(m);
     body += `<div class="two">${creatorCard(m, "DEDY")}${creatorCard(m, "ANYA")}</div>`;
     body += contentCountsCard();
     body += sheetCta(m);
@@ -1294,6 +1381,7 @@ function sync() {
   loadIndex(); loadIdeas(); loadLog();
 }
 function boot() {
+  loadGoals();
   loadGadgets(); // first, because a link with the code returns early below
   // a shared link can carry the code: …/#code=DMG-ABC123 (it is removed from the address bar right away)
   const m = /[#&?]code=([A-Za-z0-9-]+)/.exec(location.hash + location.search);

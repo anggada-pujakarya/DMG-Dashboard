@@ -18,7 +18,7 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.6.0';
+var ENGINE_VERSION = '1.7.0';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -511,8 +511,37 @@ function compactAiPost_(p, avgEr) {
   };
 }
 
+/** Days of the month the numbers cover: up to the last measured post while the month is running, else the whole month. Same rule as daysCovered in web/app.js. */
+function daysCovered_(month) {
+  var running = String(month.generatedAt || '').slice(0, 7).replace('-', '') === month.ym;
+  if (!running) return new Date(Date.UTC(+month.ym.slice(0, 4), +month.ym.slice(4), 0)).getUTCDate();
+  var last = '';
+  month.posts.forEach(function (p) { if (p.type !== 'STORY' && p.views !== null && p.date && p.date > last) last = p.date; });
+  return last ? +last.slice(8, 10) : 0;
+}
+
+/** Organic performance per day against the month before, worked out in code so the AI only has to describe it. */
+function versusLastMonth_(model, prev, key) {
+  if (!prev || !prev.creators) return null;
+  var side = function (m) {
+    var c = m.creators.filter(function (x) { return x.key === key; })[0];
+    var o = c && c.metrics.total.organic;
+    var days = daysCovered_(m);
+    if (!o || !days || o.views === null) return null;
+    return { days: days, viewsPerDay: Math.round(o.views / days), viewsPerPost: o.measured ? Math.round(o.views / o.measured) : null, avgErPct: o.avgEr };
+  };
+  var a = side(prev);
+  var b = side(model);
+  if (!a || !b || !a.viewsPerDay || b.days < 7) return null; // under a week says nothing about a month
+  var pct = Math.round((b.viewsPerDay - a.viewsPerDay) / a.viewsPerDay * 100);
+  return {
+    previousMonth: prev.labelEn, scope: 'organic only', direction: Math.abs(pct) < 5 ? 'about the same' : pct > 0 ? 'up' : 'down',
+    viewsPerDayChangePct: Math.abs(pct), previous: a, current: b
+  };
+}
+
 /** Compact AI input for ONE creator (keeps each Gemini call short: Apps Script cuts requests at ~60 s). */
-function buildCreatorAiInput_(model, key, includeHome) {
+function buildCreatorAiInput_(model, key, includeHome, prev) {
   var c = null;
   model.creators.forEach(function (x) { if (x.key === key) c = x; });
   var top = [];
@@ -532,6 +561,7 @@ function buildCreatorAiInput_(model, key, includeHome) {
       totalsOwnChannels: c.metrics.total,
       perPlatform: c.metrics.byPlatform.map(function (b) { return { platform: b.platform, metrics: b.metrics }; }),
       followers: c.followers,
+      versusLastMonth: versusLastMonth_(model, prev, key) || undefined,
       topPosts: top,
       bottomPosts: bottom,
       sampleOfPublishedContent: sample
@@ -539,7 +569,7 @@ function buildCreatorAiInput_(model, key, includeHome) {
   };
   if (includeHome) {
     input.bothCreatorsForHomeSummary = model.creators.map(function (x) {
-      return { key: x.key, name: CREATOR_NAMES[x.key], contentCountByType: x.volume.total, totalsOwnChannels: x.metrics.total };
+      return { key: x.key, name: CREATOR_NAMES[x.key], contentCountByType: x.volume.total, totalsOwnChannels: x.metrics.total, versusLastMonth: versusLastMonth_(model, prev, x.key) || undefined };
     });
     input.combinedTotals = model.totals;
   }
@@ -580,6 +610,8 @@ function creatorAiPrompt_(input, includeHome) {
     '- Instagram/TikTok Stories are counted as content but have no metrics; do not discuss story metrics.',
     '- If posts still have pending metrics (pending > 0), mention that metrics are still being filled in by the team.',
     '- Metrics have "organic" and "paidBoost" splits. When paidBoost.contents > 0, briefly contrast organic vs Paid Boost performance.',
+    '- When versusLastMonth is present, say first whether organic views per day went up, down or stayed about the same against that month, with its viewsPerDayChangePct. If the direction is down, never call the month strong, solid or good overall. Without versusLastMonth, do not judge the month as strong or weak.',
+    '- Never present views that come mostly from Paid Boost as good performance.',
     '- topPosts/bottomPosts are ORGANIC posts only, featured within +/-0.75 ER points of the organic average; never call them paid.',
     'Tasks:',
     '1) creatorSummary: 2-3 sentences about ' + input.creator.name + ' this month across YouTube, Instagram and TikTok.'
@@ -1378,13 +1410,15 @@ function stepMonth_(job, ym, start) {
     sheetUrl: t.url, fileName: t.name, sourceUpdatedAt: isoJakarta_(new Date(t.updated)), sheetTotals: parsed.sheetTotals
   });
   var cache = readData_('ai_' + ym + '.json', {}) || {};
+  model.generatedAt = isoJakarta_(new Date());
+  var prev = readData_('month_' + addMonths_(ym, -1) + '.json', null);
   var aiByKey = {};
   var aiMissing = false;
   var hashes = {};
   for (var i = 0; i < CREATORS.length; i++) {
     var key = CREATORS[i];
     var includeHome = key === 'ANYA';
-    var input = buildCreatorAiInput_(model, key, includeHome);
+    var input = buildCreatorAiInput_(model, key, includeHome, prev);
     var hash = simpleHash_(JSON.stringify(input));
     hashes[key] = hash;
     var cached = cache[key];

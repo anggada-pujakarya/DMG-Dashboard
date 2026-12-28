@@ -217,6 +217,23 @@ test('per-creator AI input contains only that creator; applyMonthAi_ validates i
   assert.deepStrictEqual(Array.from(ctx.creatorAiSchema_(true).required), ['creatorSummary', 'insights', 'homeSummary']);
 });
 
+test('versusLastMonth compares organic views per day, never Paid Boost', () => {
+  const month = (ym, generatedAt, organicViews, lastDay) => ({
+    ym, labelEn: ym, generatedAt,
+    posts: [{ type: 'SHORT_VIDEO', views: 1, date: `${ym.slice(0, 4)}-${ym.slice(4)}-${lastDay}` }, { type: 'SHORT_VIDEO', views: null, date: `${ym.slice(0, 4)}-${ym.slice(4)}-28` }],
+    creators: [{ key: 'DEDY', metrics: { total: { views: 99999999, organic: { views: organicViews, measured: 10, avgEr: 2 } } } }]
+  });
+  const nov = month('202611', '2026-12-08T10:00:00+07:00', 3000000, '15');
+  const dec = month('202612', '2026-12-28T10:00:00+07:00', 1000000, '20');
+  assert.strictEqual(ctx.daysCovered_(nov), 30, 'a finished month counts in full');
+  assert.strictEqual(ctx.daysCovered_(dec), 20, 'a running month counts up to the last measured post');
+  const v = ctx.versusLastMonth_(dec, nov, 'DEDY');
+  assert.strictEqual(v.direction, 'down');
+  assert.strictEqual(v.viewsPerDayChangePct, 50);
+  assert.strictEqual(ctx.versusLastMonth_(dec, null, 'DEDY'), null);
+  assert.strictEqual(ctx.versusLastMonth_(month('202612', '2026-12-04T10:00:00+07:00', 1000, '03'), nov, 'DEDY'), null, 'too early to judge');
+});
+
 test('thinking config per model family', () => {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(ctx.thinkingConfigFor_('gemini-2.5-flash'))), { thinkingBudget: 0 });
   assert.deepStrictEqual(JSON.parse(JSON.stringify(ctx.thinkingConfigFor_('gemini-3.8-flash'))), { thinkingLevel: 'low' });
