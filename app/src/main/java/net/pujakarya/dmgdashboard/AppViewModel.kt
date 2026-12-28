@@ -19,6 +19,7 @@ import net.pujakarya.dmgdashboard.data.DiskCache
 import net.pujakarya.dmgdashboard.data.EngineClient
 import net.pujakarya.dmgdashboard.data.EngineException
 import net.pujakarya.dmgdashboard.data.Gadgets
+import net.pujakarya.dmgdashboard.data.Goals
 import net.pujakarya.dmgdashboard.data.IdeaChange
 import net.pujakarya.dmgdashboard.data.IdeasResponse
 import net.pujakarya.dmgdashboard.data.IndexResponse
@@ -37,6 +38,7 @@ import net.pujakarya.dmgdashboard.data.StatusResponse
 import net.pujakarya.dmgdashboard.data.UpdateInfo
 import net.pujakarya.dmgdashboard.data.Updater
 import net.pujakarya.dmgdashboard.data.postRaw
+import net.pujakarya.dmgdashboard.data.previousYm
 import net.pujakarya.dmgdashboard.ui.Lang
 
 enum class Tab { HOME, POSTS, COMPARE, IDEAS, SETTINGS }
@@ -136,6 +138,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         Gadgets.load(app)
+        Goals.load(app)
         val url = prefs.engineUrl
         val code = prefs.accessCode
         val lang = if (prefs.langEn) Lang.EN else Lang.ID
@@ -155,7 +158,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ideas = cachedIdeas,
             log = cachedLog,
         )
-        if (_state.value.configured) refreshAll()
+        if (_state.value.configured) { refreshAll(); ym?.let { loadPreviousMonth(it) } }
     }
 
     private fun t(id: String, en: String) = if (_state.value.lang == Lang.EN) en else id
@@ -265,6 +268,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun afterIndex(idx: IndexResponse, forceMonth: Boolean) {
         val ym = _state.value.selectedYm
         if (ym != null && (forceMonth || _state.value.month?.ym != ym)) loadMonth(ym)
+        ym?.let { loadPreviousMonth(it) }
         if (idx.job?.running == true) startPolling()
     }
 
@@ -272,6 +276,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val cached = decode(cache.read("month_$ym"), MonthData.serializer())
         _state.update { it.copy(selectedYm = ym, month = cached ?: it.month?.takeIf { m -> m.ym == ym }) }
         loadMonth(ym)
+        loadPreviousMonth(ym)
+    }
+
+    /** Home compares the chosen month with the one before it. */
+    private fun loadPreviousMonth(ym: String) {
+        val prev = previousYm(ym)
+        if (_state.value.index?.months?.any { it.ym == prev } == true) loadCompareMonth(prev)
     }
 
     private fun loadMonth(ym: String) {

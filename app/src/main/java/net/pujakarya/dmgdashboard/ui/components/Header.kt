@@ -33,6 +33,7 @@ fun ScreenHeader(
     titleColor: Color = Neutral.Text,
     background: Color = Neutral.Canvas,
     onBack: (() -> Unit)? = null,
+    creator: String? = null,
     below: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxWidth().background(background).statusBarsPadding()) {
@@ -46,8 +47,9 @@ fun ScreenHeader(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = titleColor)
                 }
             }
+            if (creator != null) Avatar(creator, 44.dp)
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.headlineSmall, color = titleColor)
+                FitText(title, style = MaterialTheme.typography.headlineSmall, color = titleColor)
                 if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary)
             }
             LangToggle(lang, onLang)

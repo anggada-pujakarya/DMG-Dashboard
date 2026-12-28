@@ -95,6 +95,7 @@ fun CreatorScreen(state: UiState, vm: AppViewModel, key: String, expanded: Boole
             titleColor = pal.onContainer,
             background = pal.container,
             onBack = vm::closeCreator,
+            creator = key,
         )
         if (month == null || c == null) {
             Box(Modifier.padding(16.dp)) { SectionCard { EmptyState(tr("Data belum tersedia", "No data yet"), tr("Kembali dan pilih bulan lain.", "Go back and choose another month.")) } }

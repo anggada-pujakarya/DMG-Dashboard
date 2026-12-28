@@ -111,6 +111,8 @@ const DECISIONS = ["APPROVED", "ADJUSTED", "ON_HOLD", "REJECTED"];
 const STATUSES = ["PUBLISHED", "ADAPTED", "REJECTED", "PENDING"];
 const STATUS_COLORS = { PUBLISHED: "#166534", ADAPTED: "#92400E", REJECTED: "#9F1239", PENDING: "#CBD5E1" };
 const DEC_COLORS = { APPROVED: "#166534", ADJUSTED: "#D97706", ON_HOLD: "#0369A1", REJECTED: "#9F1239", PENDING: "#CBD5E1" };
+/** Round profile picture. The name always stands next to it, so it is hidden from screen readers. */
+const avatar = (k, px) => `<img class="avatar" src="icons/${k === "ANYA" ? "anya" : "dedy"}.jpg" width="${px}" height="${px}" alt="">`;
 const cls = k => (k === "ANYA" ? "anya" : "dedy");
 const handles = k => (k === "ANYA" ? "@malaika_gallery · @malaikagallery · @malaika_gallery" : "@dedy_irvan · @dedyirvan · @dedy.irvan");
 
@@ -438,11 +440,12 @@ function route() {
 const go = h => { if (location.hash !== h) location.hash = h; else render(); };
 
 /* ---------------- shared UI pieces ---------------- */
-function header({ title, subtitle, below, back, tint }) {
+function header({ title, subtitle, below, back, tint, who }) {
   const style = tint ? ` style="--hdr-bg:var(--cont)"` : "";
   return `<header class="hdr ${tint ? "tinted " + tint : ""}"${style}>
     <div class="hdr-row ${back ? "back" : ""}">
       ${back ? `<button class="iconbtn ${tint ? "on" : ""}" data-act="back" aria-label="${tr("Kembali", "Back")}">${icon("back")}</button>` : ""}
+      ${who ? avatar(who, 44) : ""}
       <div class="hdr-title"><h1 class="headline ${tint ? "on" : ""}" style="margin:0">${esc(title)}</h1>${subtitle ? `<div class="body-s c2">${esc(subtitle)}</div>` : ""}</div>
       ${langToggle()}
     </div>
@@ -541,7 +544,7 @@ function creatorCard(m, key) {
   const c = creatorOf(m, key);
   if (!c) return "";
   const t = (c.metrics && c.metrics.total) || {};
-  let h = `<div class="row"><div class="grow"><div class="title-l on">${esc(Fmt.creator(key))}</div><div class="body-s strong">${esc(handles(key))}</div></div><span class="label-l strong semi">${tr("Detail ›", "Details ›")}</span></div>`;
+  let h = `<div class="row">${avatar(key, 52)}<div class="grow"><div class="title-l on">${esc(Fmt.creator(key))}</div><div class="body-s strong">${esc(handles(key))}</div></div><span class="label-l strong semi">${tr("Detail ›", "Details ›")}</span></div>`;
   const s = bi(c.summary);
   if (s) h += `<p class="body-m on" style="margin:0">${esc(s)}</p>`;
   h += `<div class="kpis">${kpi("Views", Fmt.compact(t.views), null, "on")}${kpi("Engagement", Fmt.compact(t.engagements), null, "on")}${kpi(tr("Konten", "Content"), Fmt.num(t.contents || 0), "+ " + (t.stories || 0) + " Story", "on")}</div>`;
@@ -600,7 +603,7 @@ function change(a, b) {
 }
 function versusBlock(m, prev, key) {
   const a = paceOf(prev, key), b = paceOf(m, key);
-  let h = `<div class="title-s on">${esc(Fmt.creator(key))}</div>`;
+  let h = `<div class="row">${avatar(key, 36)}<span class="title-s on">${esc(Fmt.creator(key))}</span></div>`;
   if (!a || !b || !isNum(a.viewsDay) || !isNum(b.viewsDay)) return `<div class="vs ${cls(key)}">${h}<div class="body-s c2">${tr("Data belum cukup untuk dibandingkan.", "Not enough data to compare yet.")}</div></div>`;
   const ch = a.viewsDay > 0 ? (b.viewsDay - a.viewsDay) / a.viewsDay * 100 : null, last = Fmt.ym(prev.ym);
   const n = isNum(ch) ? Math.round(Math.abs(ch)) : 0;
@@ -673,7 +676,7 @@ function homeScreen() {
 function creatorScreen(key) {
   const m = S.selectedYm ? cachedMonth(S.selectedYm) : null;
   const c = creatorOf(m, key);
-  const hdr = header({ title: Fmt.creator(key), subtitle: Fmt.ym(S.selectedYm) + " · " + handles(key), back: true, tint: cls(key) });
+  const hdr = header({ title: Fmt.creator(key), subtitle: Fmt.ym(S.selectedYm) + " · " + handles(key), back: true, tint: cls(key), who: key });
   if (!m || !c) return hdr + `<main class="page">${card(empty(tr("Data belum tersedia", "No data yet"), tr("Kembali dan pilih bulan lain.", "Go back and choose another month.")))}</main>`;
   const t = c.metrics.total || {};
   const plats = (c.metrics.byPlatform || []).filter(p => OWN.includes(p.platform));
@@ -1021,7 +1024,7 @@ function channelCompare(platform, ca, cb, ma, mb) {
 }
 function compareColumn(key, ma, mb) {
   const ca = creatorOf(ma, key), cb = creatorOf(mb, key);
-  let h = `<div class="title-l on ${cls(key)}">${esc(Fmt.creator(key))}</div>`;
+  let h = `<div class="row ${cls(key)}">${avatar(key, 40)}<span class="title-l on">${esc(Fmt.creator(key))}</span></div>`;
   if (!ca || !cb) return `<div class="col ${cls(key)}">${h}${note(tr("Data kreator ini belum lengkap untuk salah satu bulan.", "This creator's data is missing for one of the months."))}</div>`;
   if ((ma.totals && ma.totals.pending > 0) || (mb.totals && mb.totals.pending > 0)) h += note(tr("Salah satu bulan masih punya konten yang metriknya belum diisi, jadi angkanya bisa berubah.", "One of the months still has posts without metrics, so numbers may still change."));
   ["TOTAL"].concat(OWN).forEach(p => { h += channelCompare(p, ca, cb, ma, mb); });

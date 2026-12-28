@@ -95,6 +95,10 @@ object Fmt {
         return nf.format(v) + "%"
     }
 
+    /** Share of a target with at most one decimal: 99,8% / 99.8%. */
+    fun share(v: Double, lang: Lang): String =
+        NumberFormat.getNumberInstance(locale(lang)).apply { maximumFractionDigits = 1; minimumFractionDigits = 0 }.format(v) + "%"
+
     fun signedPts(v: Double, lang: Lang): String {
         val nf = NumberFormat.getNumberInstance(locale(lang)).apply { maximumFractionDigits = 2; minimumFractionDigits = 2 }
         return (if (v >= 0) "+" else "−") + nf.format(abs(v))
