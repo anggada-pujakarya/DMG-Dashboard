@@ -1,0 +1,13 @@
+{
+  "comment": "Targets shown as progress bars on Home. 'from' and 'to' are the months (YYYYMM) the targets apply to; other months show no bars. kind FOLLOWERS = latest follower count recorded for that creator and platform. kind SAVES = organic saves of Dedy and Anya together in the chosen month, on the listed platforms.",
+  "periods": [
+    {
+      "from": "202610", "to": "202612", "id": "Target Q4 2026", "en": "Q4 2026 targets",
+      "goals": [
+        { "kind": "FOLLOWERS", "creator": "DEDY", "platform": "YT", "target": 100000 },
+        { "kind": "FOLLOWERS", "creator": "ANYA", "platform": "YT", "target": 5000 },
+        { "kind": "SAVES", "platforms": ["IG", "TT"], "target": 20000 }
+      ]
+    }
+  ]
+}
