@@ -39,10 +39,12 @@ import net.pujakarya.dmgdashboard.data.Creators
 import net.pujakarya.dmgdashboard.data.IndexResponse
 import net.pujakarya.dmgdashboard.data.MonthData
 import net.pujakarya.dmgdashboard.data.Platforms
+import net.pujakarya.dmgdashboard.data.previousYm
 import net.pujakarya.dmgdashboard.ui.Fmt
 import net.pujakarya.dmgdashboard.ui.Lang
 import net.pujakarya.dmgdashboard.ui.Links
 import net.pujakarya.dmgdashboard.ui.LocalLang
+import net.pujakarya.dmgdashboard.ui.components.Avatar
 import net.pujakarya.dmgdashboard.ui.components.DropdownPill
 import net.pujakarya.dmgdashboard.ui.components.EmptyState
 import net.pujakarya.dmgdashboard.ui.components.ErPaidColor
@@ -106,6 +108,8 @@ fun HomeScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
             val month = state.month?.takeIf { it.ym == state.selectedYm }
             when {
                 month != null -> {
+                    state.monthData(previousYm(month.ym))?.let { VersusLastMonth(month, it, expanded) }
+                    GoalsCard(month, expanded)
                     KeySummaryCard(month) { vm.openPaidPosts("ALL") }
                     if (expanded) {
                         TwoPane(left = { CreatorCard(month, Creators.DEDY, { vm.openPaidPosts(Creators.DEDY) }) { vm.openCreator(Creators.DEDY) } }, right = { CreatorCard(month, Creators.ANYA, { vm.openPaidPosts(Creators.ANYA) }) { vm.openCreator(Creators.ANYA) } })
@@ -274,7 +278,8 @@ private fun CreatorCard(month: MonthData, key: String, onPaid: () -> Unit, onCli
     val c = month.creator(key) ?: return
     val m = c.metrics.total
     SectionCard(container = pal.container, border = pal.containerStrong, onClick = onClick) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Avatar(key, 52.dp)
             Column(Modifier.weight(1f)) {
                 Text(Fmt.creator(key), style = MaterialTheme.typography.titleLarge, color = pal.onContainer)
                 Text(creatorHandles(key), style = MaterialTheme.typography.bodySmall, color = pal.strong)

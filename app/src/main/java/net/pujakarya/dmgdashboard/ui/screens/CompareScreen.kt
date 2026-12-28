@@ -41,6 +41,7 @@ import net.pujakarya.dmgdashboard.data.Platforms
 import net.pujakarya.dmgdashboard.ui.Fmt
 import net.pujakarya.dmgdashboard.ui.Lang
 import net.pujakarya.dmgdashboard.ui.LocalLang
+import net.pujakarya.dmgdashboard.ui.components.Avatar
 import net.pujakarya.dmgdashboard.ui.components.DropdownPill
 import net.pujakarya.dmgdashboard.ui.components.EmptyState
 import net.pujakarya.dmgdashboard.ui.components.FitText
@@ -120,7 +121,10 @@ private fun CreatorCompareColumn(key: String, ma: MonthData, mb: MonthData) {
     val ca = ma.creator(key)
     val cb = mb.creator(key)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(Fmt.creator(key), style = MaterialTheme.typography.titleLarge, color = pal.onContainer)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Avatar(key, 40.dp)
+            Text(Fmt.creator(key), style = MaterialTheme.typography.titleLarge, color = pal.onContainer)
+        }
         if (ca == null || cb == null) {
             NoteBanner(tr("Data kreator ini belum lengkap untuk salah satu bulan.", "This creator's data is missing for one of the months."))
             return@Column

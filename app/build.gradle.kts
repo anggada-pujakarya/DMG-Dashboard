@@ -61,14 +61,14 @@ android {
     }
 }
 
-// The website and the app share one set of gadget rules: web/gadgets.json is packed into the APK.
-abstract class CopyGadgetRules : DefaultTask() {
-    @get:InputFile abstract val rules: RegularFileProperty
+// The website and the app share the gadget rules and the targets: web/gadgets.json and web/goals.json are packed into the APK.
+abstract class CopySharedRules : DefaultTask() {
+    @get:InputFiles abstract val rules: ConfigurableFileCollection
     @get:OutputDirectory abstract val out: DirectoryProperty
-    @TaskAction fun copy() { rules.get().asFile.copyTo(out.file("gadgets.json").get().asFile, overwrite = true) }
+    @TaskAction fun copy() { rules.forEach { it.copyTo(out.file(it.name).get().asFile, overwrite = true) } }
 }
-val copyGadgetRules = tasks.register<CopyGadgetRules>("copyGadgetRules") { rules.set(rootProject.file("web/gadgets.json")) }
-androidComponents.onVariants { v -> v.sources.assets?.addGeneratedSourceDirectory(copyGadgetRules, CopyGadgetRules::out) }
+val copySharedRules = tasks.register<CopySharedRules>("copySharedRules") { rules.from(rootProject.file("web/gadgets.json"), rootProject.file("web/goals.json")) }
+androidComponents.onVariants { v -> v.sources.assets?.addGeneratedSourceDirectory(copySharedRules, CopySharedRules::out) }
 
 kotlin {
     compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
