@@ -58,7 +58,7 @@ import net.pujakarya.dmgdashboard.ui.components.EmptyState
 import net.pujakarya.dmgdashboard.ui.components.ErRow
 import net.pujakarya.dmgdashboard.ui.components.FitText
 import net.pujakarya.dmgdashboard.ui.components.HBarChart
-import net.pujakarya.dmgdashboard.ui.components.KpiFlow
+import net.pujakarya.dmgdashboard.ui.components.KpiGrid
 import net.pujakarya.dmgdashboard.ui.components.LegendRow
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
 import net.pujakarya.dmgdashboard.ui.components.OrganicPaidTable
@@ -145,7 +145,7 @@ private fun CreatorSummaryCard(month: MonthData, c: CreatorBlock, pal: CreatorPa
             c.summary.text(lang) ?: tr("Ringkasan AI belum tersedia. Angka tetap dihitung langsung dari tracker.", "AI summary not available yet. Numbers are still calculated from the tracker."),
             style = MaterialTheme.typography.bodyLarge, color = pal.onContainer,
         )
-        KpiFlow(
+        KpiGrid(
             listOf(
                 Triple("Views", Fmt.num(m.views, lang), null),
                 Triple("Engagement", Fmt.num(m.engagements, lang), null),
@@ -211,7 +211,7 @@ private fun MetricsCard(c: CreatorBlock, pal: CreatorPalette) {
     SectionCard {
         SectionTitle(tr("Perolehan performa", "Performance totals"), tr("Grand total & dipisah per platform", "Grand total & split by platform"))
         val t = c.metrics.total
-        KpiFlow(
+        KpiGrid(
             listOf(
                 Triple("Views", Fmt.num(t.views, lang), null),
                 Triple(tr("Komentar", "Comments"), Fmt.num(t.comments, lang), null),

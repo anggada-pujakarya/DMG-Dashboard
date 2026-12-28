@@ -50,7 +50,7 @@ import net.pujakarya.dmgdashboard.ui.components.EmptyState
 import net.pujakarya.dmgdashboard.ui.components.ErPaidColor
 import net.pujakarya.dmgdashboard.ui.components.ErRow
 import net.pujakarya.dmgdashboard.ui.components.FitText
-import net.pujakarya.dmgdashboard.ui.components.KpiFlow
+import net.pujakarya.dmgdashboard.ui.components.KpiGrid
 import net.pujakarya.dmgdashboard.ui.components.LegendRow
 import net.pujakarya.dmgdashboard.ui.components.NoteBanner
 import net.pujakarya.dmgdashboard.ui.components.OrganicPaidTable
@@ -213,13 +213,14 @@ private fun KeySummaryCard(month: MonthData, onPaid: () -> Unit) {
             month.summary.text(lang) ?: tr("Ringkasan AI belum tersedia untuk bulan ini. Angka di bawah tetap dihitung langsung dari Campaign Tracker.", "The AI summary isn't available for this month yet. The numbers below are still calculated directly from the Campaign Tracker."),
             style = MaterialTheme.typography.bodyLarge, color = Neutral.Text,
         )
-        KpiFlow(
+        KpiGrid(
             listOf(
                 Triple(tr("Total views", "Total views"), Fmt.compact(t.views, lang), null),
                 Triple(tr("Total engagement", "Total engagement"), Fmt.compact(t.engagements, lang), tr("likes+komentar+share+saves", "likes+comments+shares+saves")),
                 Triple(tr("Konten tayang", "Published content"), Fmt.num(t.contents.toDouble(), lang), tr("di luar Story", "excluding Stories")),
                 Triple("Story", Fmt.num(t.stories.toDouble(), lang), tr("jumlah saja", "count only")),
             ),
+            columns = 2,
         )
         if (t.organic == null) {
             NoteBanner(
@@ -287,7 +288,7 @@ private fun CreatorCard(month: MonthData, key: String, onPaid: () -> Unit, onCli
             Text(tr("Detail ›", "Details ›"), style = MaterialTheme.typography.labelLarge, color = pal.strong, fontWeight = FontWeight.SemiBold)
         }
         c.summary.text(lang)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = pal.onContainer) }
-        KpiFlow(
+        KpiGrid(
             listOf(
                 Triple("Views", Fmt.compact(m.views, lang), null),
                 Triple("Engagement", Fmt.compact(m.engagements, lang), null),
