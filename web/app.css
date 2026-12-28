@@ -110,13 +110,21 @@ a { color: inherit; }
 .p-track { background: var(--track); color: var(--text2); }
 .p-cont { background: var(--cont); color: var(--on); } .p-contS { background: var(--contS); color: var(--on); }
 
-.kpis { display: flex; flex-wrap: wrap; gap: 14px 20px; }
-.kpi { min-width: 120px; display: flex; flex-direction: column; gap: 2px; }
-.kpi .v { font-size: 20px; line-height: 26px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.er3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.er3 .v { font-size: 20px; line-height: 26px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Views/Engagement/Content and the ER row share the same three columns, so each number sits right above the one below.
+   Label, value and hint share rows too, so a label on two lines doesn't push its number down. */
+.kpis, .er3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px 12px; }
+.kpis > *, .er3 > * { display: grid; grid-row: span 3; grid-template-rows: subgrid; }
+.kpis > :nth-child(n+4) { margin-top: 12px; }
+.kpis .label-m, .er3 .label-m { align-self: end; }
+.kpis .v, .er3 .v { font-size: 20px; line-height: 26px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.card:has(> .kpis) { container-type: inline-size; }
+.card > .kpis .v, .card > .er3 .v { font-size: clamp(11px, 5.4cqi, 20px); }
+.kpis.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.kpis.four > :nth-child(3) { margin-top: 12px; }
+@container (max-width: 239px) { .kpis, .er3 { column-gap: 6px; } .kpis .label-m, .er3 .label-m { font-size: 10.5px; letter-spacing: 0; } }
+@container (min-width: 520px) { .kpis.four { grid-template-columns: repeat(4, minmax(0, 1fr)); } .kpis.four > * { margin-top: 0 !important; } }
 
-.ercell { display: flex; flex-direction: column; gap: 2px; text-align: left; }
+.ercell { text-align: left; }
 .ercell.open { border: 0; background: none; padding: 6px 8px; margin: -6px -8px; border-radius: 10px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .ercell.open:hover, .ercell.open:active { background: rgba(153,27,27,.08); }
 .ercell .more { color: var(--er-paid); font-weight: 500; }

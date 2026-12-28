@@ -458,7 +458,7 @@ const card = (inner, extra = "", tag = "section") => `<${tag} class="card ${extr
 const sectTitle = (t, sub, color) => `<div class="sect-title"><div><h2 class="title-m ${color || ""}" style="margin:0">${esc(t)}</h2>${sub ? `<div class="body-s c2">${esc(sub)}</div>` : ""}</div></div>`;
 const note = (text, warn) => `<div class="note ${warn ? "warn" : ""}">${icon(warn ? "warn" : "info")}<span>${esc(text)}</span></div>`;
 const pill = (text, c) => `<span class="pill ${c}">${esc(text)}</span>`;
-const kpi = (label, value, hint, color) => `<div class="kpi"><span class="label-m c2">${esc(label)}</span><span class="v ${color || ""}">${esc(value)}</span>${hint ? `<span class="body-s cm">${esc(hint)}</span>` : ""}</div>`;
+const kpi = (label, value, hint, color) => `<div class="kpi"><span class="label-m c2">${esc(label)}</span><span class="v ${color || ""}">${esc(value)}</span>${hint ? `<span class="body-s cm">${esc(hint).replace(/\+(?=\w)/g, "+<wbr>")}</span>` : ""}</div>`;
 const progress = () => `<div class="progress" role="progressbar" aria-label="${tr("Memuat", "Loading")}"></div>`;
 const empty = (t, b) => `<div class="empty"><div class="title-m">${esc(t)}</div><div class="body-m c2">${esc(b)}</div></div>`;
 function dropdown(act, value, options, label) {
@@ -514,7 +514,7 @@ function keySummary(m) {
   const t = m.totals || {};
   let h = sectTitle(tr("Ringkasan Utama", "Key Summary"), Fmt.ym(m.ym) + " · " + tr("Dedy & Anya, semua kanal", "Dedy & Anya, all channels"));
   h += `<p class="body-l" style="margin:0">${esc(bi(m.summary) || tr("Ringkasan AI belum tersedia untuk bulan ini. Angka di bawah tetap dihitung langsung dari Campaign Tracker.", "The AI summary isn't available for this month yet. The numbers below are still calculated directly from the Campaign Tracker."))}</p>`;
-  h += `<div class="kpis">${kpi("Total views", Fmt.compact(t.views))}${kpi("Total engagement", Fmt.compact(t.engagements), tr("likes+komentar+share+saves", "likes+comments+shares+saves"))}${kpi(tr("Konten tayang", "Published content"), Fmt.num(t.contents || 0), tr("di luar Story", "excluding Stories"))}${kpi("Story", Fmt.num(t.stories || 0), tr("jumlah saja", "count only"))}</div>`;
+  h += `<div class="kpis four">${kpi("Total views", Fmt.compact(t.views))}${kpi("Total engagement", Fmt.compact(t.engagements), tr("likes+komentar+share+saves", "likes+comments+shares+saves"))}${kpi(tr("Konten tayang", "Published content"), Fmt.num(t.contents || 0), tr("di luar Story", "excluding Stories"))}${kpi("Story", Fmt.num(t.stories || 0), tr("jumlah saja", "count only"))}</div>`;
   const org = t.organic, paid = t.paidBoost;
   if (org && paid && paid.contents > 0) h += `<div class="body-s c2">${tr("Organik: ", "Organic: ")}${esc(Fmt.compact(org.views))} views · ER ${esc(Fmt.pct(org.avgEr))} &nbsp;|&nbsp; <button class="inlinebtn" data-act="paid" data-v="ALL">Paid Boost: ${esc(Fmt.compact(paid.views))} views · ER ${esc(Fmt.pct(paid.avgEr))} ›</button></div>`;
   if (t.pending > 0) h += note(tr(`${t.pending} konten belum diisi metriknya oleh tim. Angka akan bertambah setelah tracker diperbarui (setiap Jumat sebelum 17:00 WIB).`, `${t.pending} posts don't have metrics yet. Numbers will grow once the tracker is updated (every Friday before 17:00 WIB).`));

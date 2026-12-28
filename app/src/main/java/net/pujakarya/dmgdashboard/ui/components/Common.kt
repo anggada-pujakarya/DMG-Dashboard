@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -166,19 +165,23 @@ fun PaidPill(paid: Boolean) {
 
 @Composable
 fun KpiTile(label: String, value: String, modifier: Modifier = Modifier, hint: String? = null, valueColor: Color = Neutral.Text) {
-    Column(modifier.widthIn(min = 120.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         FitText(label, style = MaterialTheme.typography.labelMedium, color = Neutral.TextSecondary)
         FitText(value, style = Numeric.merge(MaterialTheme.typography.titleLarge), color = valueColor)
         if (hint != null) FitText(hint, style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted)
     }
 }
 
-/** Flowing grid of KPI tiles; wraps naturally on the cover screen and spreads out on the inner screen. */
+/** KPI tiles in equal columns. Three columns by default, the same ones as [ErRow], so the numbers of both rows line up. */
 @Composable
-fun KpiFlow(items: List<Triple<String, String, String?>>, valueColor: Color = Neutral.Text, extra: @Composable () -> Unit = {}) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
-        items.forEach { (label, value, hint) -> KpiTile(label, value, hint = hint, valueColor = valueColor) }
-        extra()
+fun KpiGrid(items: List<Triple<String, String, String?>>, valueColor: Color = Neutral.Text, columns: Int = 3) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        items.chunked(columns).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                row.forEach { (label, value, hint) -> KpiTile(label, value, Modifier.weight(1f), hint, valueColor) }
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
     }
 }
 
