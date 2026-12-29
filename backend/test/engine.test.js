@@ -243,9 +243,10 @@ test('thinking config per model family', () => {
 // ---------- ideas ----------
 test('idea file/tab selection', () => {
   const meta = ctx.ideaFileMeta_('Content Ideas October 2026 - Anya Malaika Gallery', '202610');
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(meta)), { creators: ['ANYA'], ym: '202610' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(meta)), { creators: ['ANYA'], ym: '202610', named: true });
   assert.strictEqual(ctx.ideaFileMeta_('Paman_Dedy_Anya_70_Content_Ideas', '202609').ym, '202609');
   assert.deepStrictEqual(Array.from(ctx.ideaFileMeta_('Paman_Dedy_Anya_70_Content_Ideas', '202609').creators), ['DEDY', 'ANYA']);
+  assert.strictEqual(ctx.ideaFileMeta_('Paman_Dedy_Anya_70_Content_Ideas', '202609').named, false);
   assert.strictEqual(ctx.ideaFileMeta_('August 2026 - Paman Dedy Content Ideas', '202607').ym, '202608');
   assert.strictEqual(ctx.ideaTabEligible_('Dedy - Content Ideas', ['ANYA']), null); // Dedy tab inside Anya file
   assert.strictEqual(ctx.ideaTabEligible_('Anya - Content Ideas', ['ANYA']), 'ANYA');
@@ -421,6 +422,14 @@ test('next auto run is Friday 17:00 WIB', () => {
 });
 
 // ---------- client decisions (website) ----------
+test('postKey_: one key per post, however the link was copied', () => {
+  const same = list => assert.strictEqual(new Set(list.map(ctx.postKey_)).size, 1, list.join(' '));
+  same(['https://youtu.be/Ab-1?si=x', 'https://www.youtube.com/watch?v=Ab-1&t=2', 'https://youtube.com/watch?app=desktop&v=Ab-1', 'https://m.youtube.com/shorts/Ab-1/']);
+  same(['https://www.instagram.com/reel/Cx_1/?igsh=1', 'https://instagram.com/dedyirvan/p/Cx_1/']);
+  same(['https://www.tiktok.com/@a.b/video/123?x=1', 'https://m.tiktok.com/@a.b/video/123']);
+  assert.notStrictEqual(ctx.postKey_('https://www.youtube.com/watch?v=aaa'), ctx.postKey_('https://www.youtube.com/watch?v=bbb'));
+});
+
 test('client decision words', () => {
   const c = ctx.classifyDecision_;
   assert.strictEqual(c('Disetujui'), 'APPROVED');

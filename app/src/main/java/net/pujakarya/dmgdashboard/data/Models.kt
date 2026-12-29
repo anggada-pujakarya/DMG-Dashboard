@@ -285,6 +285,36 @@ data class IdeaFailure(val id: String? = null, val title: String? = null, val er
 @Serializable
 data class SetIdeasResponse(val ok: Boolean = false, val error: String? = null, val updated: Int = 0, val rows: Int = 0, val failed: List<IdeaFailure> = emptyList())
 
+/** One post the engine found for an idea, with its link on every platform it went to. */
+@Serializable
+data class MatchPost(val date: String? = null, val desc: String = "", val links: List<IdeaLink> = emptyList())
+
+/** An idea that was probably published already and waits for the team's answer (engine 1.8.0+). */
+@Serializable
+data class IdeaMatch(
+    val id: String,
+    val creator: String,
+    val title: String = "",
+    val proposedYm: String? = null,
+    val format: String? = null,
+    val angle: String? = null,
+    val sourceUrl: String? = null,
+    val posts: List<MatchPost> = emptyList(),
+)
+
+@Serializable
+data class MatchesResponse(val ok: Boolean = false, val error: String? = null, val matches: List<IdeaMatch> = emptyList())
+
+/** published = true: links are the chosen posts. published = false: links are the suggested posts that don't match. */
+@Serializable
+data class MatchAnswer(val id: String, val published: Boolean, val links: List<String>)
+
+@Serializable
+data class SetMatchesRequest(val code: String, val action: String, val changes: List<MatchAnswer>)
+
+@Serializable
+data class SetMatchesResponse(val ok: Boolean = false, val error: String? = null, val confirmed: Int = 0, val rejected: Int = 0, val failed: List<IdeaFailure> = emptyList())
+
 /** Organic / Paid Boost tag for one post. Carries the post as the user saw it, because ids are sheet rows and rows can move. */
 @Serializable
 data class PostTag(

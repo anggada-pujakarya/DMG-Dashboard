@@ -86,6 +86,7 @@ const Sheets = { Spreadsheets: {
 
 let geminiCalls = 0;
 let failNextGemini = 0;
+const suggestPrompts = [];
 const UrlFetchApp = { fetch: (url, opts) => {
   const ok = body => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(body) });
   if (/\/models\?/.test(url)) return ok({ models: [
@@ -100,7 +101,13 @@ const UrlFetchApp = { fetch: (url, opts) => {
   const prompt = req.contents[0].parts[0].text;
   const bi = (t) => ({ id: 'ID ' + t, en: 'EN ' + t });
   let out;
-  if (prompt.indexOf('IDEAS (JSON):') >= 0) {
+  if (prompt.indexOf('PUBLISHED POSTS (JSON):') >= 0) {
+    const lines = prompt.split('\n');
+    const list = h => JSON.parse(lines[lines.indexOf(h) + 1]);
+    suggestPrompts.push({ ideas: list('IDEAS (JSON):'), posts: list('PUBLISHED POSTS (JSON):') });
+    const { ideas, posts } = suggestPrompts[suggestPrompts.length - 1];
+    out = { matches: ideas.map(it => ({ ideaId: it.ideaId, postIds: posts.filter(x => (it.title + ' ').toLowerCase().includes(x.description.toLowerCase() + ' ')).map(x => x.id).concat('Gmadeup') })).filter(m => m.postIds.length > 1) };
+  } else if (prompt.indexOf('IDEAS (JSON):') >= 0) {
     const lines = prompt.split('\n');
     const ideas = JSON.parse(lines[lines.indexOf('IDEAS (JSON):') + 1]);
     const groups = JSON.parse(lines[lines.findIndex(l => l.startsWith('PUBLISHED ITEMS')) + 1]);
@@ -121,6 +128,8 @@ function sheetObj(rows) {
   return {
     getLastColumn: () => width(),
     getLastRow: () => rows.length,
+    getMaxColumns: () => width(), // like the real sheets, no free column on the right
+    insertColumnsAfter: (after, n) => rows.forEach(row => { while (row.length < after + n) row.push(''); }),
     getRange: (r, c, nr = 1, nc = 1) => ({
       setNumberFormat() { return this; },
       getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => ((rows[r - 1 + i] || [])[c - 1 + j]) ?? '')),
@@ -282,11 +291,11 @@ test('setIdeas (POST): writes every copy in the sheet language, adds link, updat
   assert.strictEqual(r.failed.length, 1);
   const novTab = files.ideaD.tabs['Dedy - Content Ideas'];
   const row = novTab.find(x => x[2] === 'Ide belum jalan');
-  assert.strictEqual(row[7], 'Dipublikasi', 'Indonesian sheet gets Indonesian word');
+  assert.strictEqual(row[7], 'Sudah Tayang', "published uses the word of Dedy's Status dropdown");
   assert.ok(String(row[8]).includes('https://youtu.be/d9'));
   const decTab = files.ideaD2.tabs['Dedy - 100 Content Ideas'];
   assert.strictEqual(decTab[2][4], 'Status', 'missing Status column created');
-  assert.strictEqual(decTab[3][4], 'Dipublikasi');
+  assert.strictEqual(decTab[3][4], 'Sudah Tayang');
   assert.strictEqual(decTab[2][5], 'Link Tayang');
   const anyaRow = files.ideaA.tabs['Anya - Content Ideas'].find(x => x[2] === 'Anya art tutorial');
   assert.strictEqual(anyaRow[4], 'Adapted', 'English sheet gets English word');
@@ -324,7 +333,7 @@ test('setDecisions (POST): client decision columns added in the sheet language, 
   const row = novTab.find(x => x[2] === 'Ide belum jalan');
   assert.strictEqual(row[c], 'Ditunda');
   assert.strictEqual(row[c + 1], 'Tunggu momen Lebaran');
-  assert.strictEqual(row[7], 'Dipublikasi', 'team Status column untouched');
+  assert.strictEqual(row[7], 'Sudah Tayang', 'team Status column untouched');
   const aTab = files.ideaA.tabs['Anya - Content Ideas'];
   const ah = aTab.find(x => x.includes('Client Decision'));
   assert.ok(ah, 'English decision header added');
@@ -503,6 +512,114 @@ test('changed tracker re-runs only that month; Gemini 503 falls back to next mod
   assert.ok(geminiCalls - before >= 2 && geminiCalls - before <= 6, 'only December re-analysed (+retries): ' + (geminiCalls - before));
   const dec = get({ action: 'month', ym: '202612', code: code() });
   assert.strictEqual(dec.totals.measured, 1);
+});
+
+// ---------- idea status sync with the trackers ----------
+const postTo = body => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ code: code(), ...body }) } }).content);
+const matches = () => get({ action: 'matches', code: code() }).matches;
+const ideaBy = (title, ym) => get({ action: 'ideas', code: code() }).ideas.find(i => i.title === title && (!ym || i.proposedYm === ym));
+const runNow = () => { ctx.CONFIG.TIME_BUDGET_MS = realBudget; ctx.resumeNow(); };
+const lastLog = () => get({ action: 'log', code: code() }).entries[0];
+function addIdeas(id, name, tab, rows) {
+  files[id] = { id, name, parent: 'IDEAS', mime: SHEET_MIME, updated: new Date(), created: new Date('2027-02-01T00:00:00Z'), tabs: { [tab]: rows } };
+  return files[id].tabs[tab];
+}
+
+test('matches: likely posts wait for the app, never in the ideas the website reads, and no new Drive file', () => {
+  assert.deepStrictEqual(Object.keys(dataFiles).sort(), ['ai_202609.json', 'ai_202611.json', 'ai_202612.json', 'ideas.json', 'ideas_locs.json', 'index.json', 'library_2026.json', 'log.json', 'month_202609.json', 'month_202611.json', 'month_202612.json', 'posts_202609.json', 'posts_202611.json', 'posts_202612.json', 'state.json']);
+  const m = matches().find(x => x.title === 'Dedy video 3 versi lengkap');
+  assert.strictEqual(m.posts.length, 3, 'one per month; the made up post id is ignored');
+  assert.deepStrictEqual(m.posts[0].links.map(l => l.platform), ['YT', 'TT']);
+  assert.ok(!matches().some(x => x.title === 'Sudah tayang' || x.title === 'Rejected idea'), 'only open ideas');
+  const raw = JSON.stringify(get({ action: 'ideas', code: code() }));
+  assert.ok(!raw.includes('Dedy video 3"') && !raw.includes('_sync'));
+  assert.strictEqual(files.ideaD.tabs['Dedy - Content Ideas'][1][7], 'Diusulkan', 'nothing written before the answer');
+  assert.strictEqual(get({ action: 'matches', code: 'nope' }).error, 'UNAUTHORIZED');
+  assert.strictEqual(JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ code: 'nope', action: 'setMatches', changes: [] }) } }).content).error, 'UNAUTHORIZED');
+});
+
+test('an idea meets each post once; a new month and a new idea file are picked up by name', () => {
+  suggestPrompts.length = 0;
+  runNow();
+  assert.strictEqual(suggestPrompts.length, 0, 'nothing new, nothing asked');
+  const feb = addIdeas('ideaFeb', 'Content Ideas February 2027 - Paman Dedy', 'Dedy - Content Ideas', [ideaHeader,
+    ['1', 'x', 'Resep Februari dibahas', 'Short', '', '', '', 'Diusulkan', ''],
+    ['2', 'x', 'Tayang lewat link', 'Short', '', '', '', 'Diusulkan', 'https://www.youtube.com/watch?v=febB&t=3s'],
+    ['3', 'x', 'Tidak lanjut', 'Short', '', '', '', 'Tidak Dilanjutkan', 'https://youtu.be/febB'],
+    ['4', 'x', 'Link orang lain', 'Short', '', '', '', 'Diusulkan', 'https://www.youtube.com/watch?v=FEBb']]);
+  files.trkFeb = { id: 'trkFeb', name: 'Campaign Tracker 202702 - Paman Dedy x Malaika Gallery - PUJAKARYA', parent: 'TRK', mime: SHEET_MIME, updated: new Date('2027-02-10T00:00:00Z'), created: new Date(),
+    tabs: { 'Campaign Tracker - Februari 2027': [['x'], H18, r('3 Feb 2027', 'YouTube Paman Dedy', 'SHORT VIDEO', 'https://youtu.be/febA', 'Resep Februari', 'ORGANIC', 100, 5, 1, '-', '-'), r('4 Feb 2027', 'YouTube Paman Dedy', 'SHORT VIDEO', 'https://youtu.be/febB', 'Lainnya', 'ORGANIC', 100, 5, 1, '-', '-')] } };
+  files.odd = { id: 'odd', name: 'Tracker Maret', parent: 'TRK', mime: SHEET_MIME, updated: new Date(), created: new Date(), tabs: {} };
+  files.excel = { id: 'excel', name: 'Content Ideas March 2027 - Paman Dedy.xlsx', parent: 'IDEAS', mime: 'application/vnd.ms-excel', updated: new Date(), created: new Date(), tabs: {} };
+  runNow();
+  assert.ok(get({ action: 'index', code: code() }).months.some(m => m.ym === '202702'));
+  assert.strictEqual(feb[2][7], 'Sudah Tayang', 'same link, other spelling');
+  assert.strictEqual(ideaBy('Tayang lewat link').status, 'PUBLISHED');
+  assert.strictEqual(ideaBy('Tayang lewat link').executedYm, '202702');
+  assert.strictEqual(feb[3][7], 'Tidak Dilanjutkan', 'the team closed this one');
+  assert.strictEqual(feb[4][7], 'Diusulkan', 'video ids are case sensitive');
+  assert.deepStrictEqual(matches().find(x => x.title === 'Resep Februari dibahas').posts.map(p => p.links[0].url), ['https://youtu.be/febA']);
+  const old = suggestPrompts.filter(p => p.ideas.some(i => i.title === 'Dedy video 3 versi lengkap'));
+  assert.deepStrictEqual(old.flatMap(p => p.posts.map(x => x.description)).sort(), ['Lainnya', 'Resep Februari'], 'old ideas only meet the new posts');
+  const text = lastLog().summary.id;
+  assert.ok(text.includes('1 ide ditandai tayang') && /kecocokan ide menunggu konfirmasi/.test(text), text);
+  assert.ok(text.includes('"Tracker Maret" (dilewati, nama') && text.includes('.xlsx" (dilewati, bukan Google Sheets)'), text);
+  delete files.odd; delete files.excel;
+});
+
+test('setMatches (POST): confirm, reject and choose another post', () => {
+  const feb = files.ideaFeb.tabs['Dedy - Content Ideas'];
+  const nov = files.ideaD.tabs['Dedy - Content Ideas'];
+  const feb1 = ideaBy('Resep Februari dibahas');
+  const d3 = matches().find(x => x.title === 'Dedy video 3 versi lengkap');
+  // confirm one of the suggested posts: status, every platform's link and the month
+  let res = postTo({ action: 'setMatches', changes: [{ id: d3.id, published: true, links: [d3.posts[1].links[0].url] }, { id: 'Ixxx', published: true, links: [] }] });
+  assert.deepStrictEqual([res.confirmed, res.rejected, res.rows, res.failed.length], [1, 0, 1, 1]);
+  assert.strictEqual(nov[1][7], 'Sudah Tayang');
+  d3.posts[1].links.forEach(l => assert.ok(nov[1][8].includes(l.url)));
+  assert.strictEqual(ideaBy(d3.title).status, 'PUBLISHED');
+  assert.ok(ideaBy(d3.title).links.length >= 2);
+  assert.ok(!matches().some(x => x.id === d3.id));
+  assert.strictEqual(lastLog().trigger, 'IDEAS');
+  // reject: gone from the list, sheet untouched, never offered again
+  res = postTo({ action: 'setMatches', changes: [{ id: feb1.id, published: false, links: ['https://youtu.be/febA'] }] });
+  assert.strictEqual(res.rejected, 1);
+  assert.strictEqual(feb[1][7], 'Diusulkan');
+  feb[1][5] = 'angle baru';
+  const locs = JSON.parse(dataFiles['ideas_locs.json'].content); locs._sync.checked[feb1.id] = 0; dataFiles['ideas_locs.json'].content = JSON.stringify(locs);
+  runNow();
+  assert.ok(!matches().some(x => x.id === feb1.id), 'rejected for good');
+  // adjust: another post than the suggested one; unknown posts are refused
+  assert.strictEqual(postTo({ action: 'setMatches', changes: [{ id: feb1.id, published: true, links: ['https://youtu.be/none'] }] }).failed[0].error, 'POST_NOT_FOUND');
+  res = postTo({ action: 'setMatches', changes: [{ id: feb1.id, published: true, links: ['https://youtu.be/febB'] }] });
+  assert.strictEqual(res.confirmed, 1);
+  assert.strictEqual(feb[1][7], 'Sudah Tayang');
+  assert.strictEqual(feb[1][8], 'https://youtu.be/febB');
+  runNow();
+  assert.strictEqual(ideaBy('Resep Februari dibahas').status, 'PUBLISHED', 'read back from the sheet');
+  // taken back in the app: the link left in the sheet does not publish it again
+  postTo({ action: 'setIdeas', changes: [{ id: feb1.id, status: 'PENDING' }] });
+  runNow();
+  assert.strictEqual(ideaBy('Resep Februari dibahas').status, 'PENDING');
+});
+
+test('matches: Gemini out of quota keeps the run going and tries again next time', () => {
+  addIdeas('ideaMar', 'Content Ideas March 2027 - Anya Malaika Gallery', 'Anya - Content Ideas', [['No.', 'Title / Working Title', 'Status', ''], ['1', 'Anya art 4 in detail', 'Proposed', '']]);
+  failNextGemini = 99;
+  runNow();
+  assert.strictEqual(lastLog().status, 'PARTIAL');
+  assert.ok(ideaBy('Anya art 4 in detail'));
+  failNextGemini = 0;
+  runNow();
+  assert.strictEqual(lastLog().status, 'SUCCESS');
+  const m = matches().find(x => x.title === 'Anya art 4 in detail');
+  postTo({ action: 'setMatches', changes: [{ id: m.id, published: true, links: m.posts[0].links.map(l => l.url) }] });
+  const tab = files.ideaMar.tabs['Anya - Content Ideas'];
+  assert.strictEqual(tab[1][2], 'Completed / Validated');
+  assert.ok(tab[1][3].includes(m.posts[0].links[0].url), "Anya's column without a header keeps the links");
+  assert.strictEqual(tab[0].length, 4, 'no column added');
+  delete files.ideaMar; delete files.ideaFeb; delete files.trkFeb;
+  runNow();
 });
 
 test('no Gemini key: data still served, run marked PARTIAL-free and AI flag off', () => {

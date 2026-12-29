@@ -36,7 +36,12 @@ Android app (this repo)  →  caches the latest data, works offline, self-update
   Also read as Published: `Disetujui` and `Sudah Tayang` in Dedy's sheets, and `Completed / Validated` in Anya's sheets.
   Paste the post link(s) in **Hasil Pertimbangan / Link Tayang** (or **Strategic Rationale** in Anya's sheets): they become "View post" buttons, and the published month is looked up in the trackers.
   Links in any other column (**Reference Link**, angle, production notes...) show as **References** on the idea card, whatever its status. They must be pasted as full `https://` links; a picture placed inside a cell can't be read.
-- **Changing idea status from the app**: on the Ideas tab pick a status (and optionally paste the post link) on any number of ideas, then tap **Save to sheets**. The engine writes it into every sheet that lists that idea, in that sheet's language (Dipublikasi/Disesuaikan/Ditolak/Diusulkan or Published/Adapted/Rejected/Pending), creating the Status column if missing. The Google account that owns the Apps Script needs **edit** access to the Content Ideas files.
+- **Changing idea status from the app**: on the Ideas tab pick a status (and optionally paste the post link) on any number of ideas, then tap **Save to sheets**. The engine writes it into every sheet that lists that idea, in that sheet's language (Disesuaikan/Ditolak/Diusulkan or Adapted/Rejected/Pending; published ideas get `Sudah Tayang` in Dedy's sheets and `Completed / Validated` in Anya's), creating the Status column if missing. The Google account that owns the Apps Script needs **edit** access to the Content Ideas files.
+- **Idea status sync with the Campaign Tracker** (engine 1.8.0): at every update, an open idea whose own post link is in a tracker is marked published in its sheet.
+  For open ideas without a link, Gemini looks for posts about the same subject. These likely matches wait in the Android app (count on the Ideas tab, reminder on Home):
+  confirm, reject or choose another post, then **Save to sheets** writes the status and the links. Nothing is written before that, and a rejected match is not suggested again.
+  Matches are not part of the data the client website loads. They are kept in the existing `ideas_locs.json`, so no new file is created. The first update after installing 1.8.0 compares every open idea and takes longer.
+  To undo a published mark, set the idea back to Pending in the app; in the sheet, also remove the post link.
 - **Organic vs Paid Boost**: posts with `METRIC STATUS` = `PAID BOOST` are counted separately everywhere (views, engagement, average ER, overall ER), next to the holistic total.
 - The **Ideation Pool** is skipped on purpose, because it duplicates the Campaign Trackers.
 
@@ -48,6 +53,8 @@ Android app (this repo)  →  caches the latest data, works offline, self-update
 - `CHANNEL` contains the platform and creator, e.g. `Instagram Paman Dedy`, `YouTube Anya`, `TikTok Anya`.
   For appearances on someone else's channel, write `Partner Channel (Paman Dedy)`. Without a name, the row is listed but not counted.
 - `METRIC STATUS` = `ORGANIC` or `PAID BOOST`.
+- Content Ideas file name contains the creator and the month, e.g. `Content Ideas February 2027 - Paman Dedy`. New files are read at the next update.
+- Files must be Google Sheets directly in their folder (not in a subfolder). The Update Log names files that were skipped because of their name, format or tabs.
 - Content Ideas files: one idea tab per creator (e.g. `Dedy - Content Ideas`, `Anya - Content Ideas`, `Dedy - 100 Content Ideas`).
   Tabs named `Copy of …`, KPI, monitor, summary or archive tabs are ignored.
 

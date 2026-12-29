@@ -148,6 +148,7 @@ fun IdeasScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
                     if (state.ideasLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
+            if (words.isEmpty() && state.matches.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { MatchReminder(state.matches.size, vm::openMatches) }
             // While searching the summary steps aside, so the matches sit right below the search box.
             if (words.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { IdeaSummary(base) }
             if (ideas.isEmpty() && !state.ideasLoading) {
