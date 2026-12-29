@@ -15,6 +15,8 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -39,6 +41,7 @@ import net.pujakarya.dmgdashboard.ui.screens.CompareScreen
 import net.pujakarya.dmgdashboard.ui.screens.CreatorScreen
 import net.pujakarya.dmgdashboard.ui.screens.HomeScreen
 import net.pujakarya.dmgdashboard.ui.screens.IdeasScreen
+import net.pujakarya.dmgdashboard.ui.screens.MatchesScreen
 import net.pujakarya.dmgdashboard.ui.screens.PostsScreen
 import net.pujakarya.dmgdashboard.ui.screens.SettingsScreen
 import net.pujakarya.dmgdashboard.ui.screens.SetupScreen
@@ -53,6 +56,13 @@ private val NAV = listOf(
     NavItem(Tab.IDEAS, Icons.Default.Star, "Ide Konten", "Ideas"),
     NavItem(Tab.SETTINGS, Icons.Default.Settings, "Pengaturan", "Settings"),
 )
+
+/** The Ideas tab shows how many matches still wait for an answer. */
+@Composable
+private fun NavIcon(item: NavItem, waiting: Int) {
+    if (item.tab == Tab.IDEAS && waiting > 0) BadgedBox(badge = { Badge { Text("$waiting") } }) { Icon(item.icon, contentDescription = null) }
+    else Icon(item.icon, contentDescription = null)
+}
 
 /**
  * Adaptive shell: bottom navigation on the folded cover screen (compact width),
@@ -79,7 +89,7 @@ fun AppRoot(vm: AppViewModel, state: UiState, expanded: Boolean) {
                         NavigationBarItem(
                             selected = state.tab == item.tab,
                             onClick = { vm.selectTab(item.tab) },
-                            icon = { Icon(item.icon, contentDescription = null) },
+                            icon = { NavIcon(item, state.matches.size) },
                             label = { FitText(tr(item.id, item.en), textAlign = TextAlign.Center) },
                         )
                     }
@@ -99,7 +109,7 @@ fun AppRoot(vm: AppViewModel, state: UiState, expanded: Boolean) {
                         NavigationRailItem(
                             selected = state.tab == item.tab,
                             onClick = { vm.selectTab(item.tab) },
-                            icon = { Icon(item.icon, contentDescription = null) },
+                            icon = { NavIcon(item, state.matches.size) },
                             label = { FitText(tr(item.id, item.en), textAlign = TextAlign.Center) },
                         )
                     }
@@ -114,6 +124,7 @@ fun AppRoot(vm: AppViewModel, state: UiState, expanded: Boolean) {
                     state.tab == Tab.HOME -> HomeScreen(state, vm, expanded)
                     state.tab == Tab.POSTS -> PostsScreen(state, vm, expanded)
                     state.tab == Tab.COMPARE -> CompareScreen(state, vm, expanded)
+                    state.tab == Tab.IDEAS && state.matchesOpen -> MatchesScreen(state, vm, expanded)
                     state.tab == Tab.IDEAS -> IdeasScreen(state, vm, expanded)
                     else -> SettingsScreen(state, vm, expanded)
                 }

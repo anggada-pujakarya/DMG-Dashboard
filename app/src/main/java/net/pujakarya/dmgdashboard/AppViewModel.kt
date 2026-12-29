@@ -21,10 +21,14 @@ import net.pujakarya.dmgdashboard.data.EngineException
 import net.pujakarya.dmgdashboard.data.Gadgets
 import net.pujakarya.dmgdashboard.data.Goals
 import net.pujakarya.dmgdashboard.data.IdeaChange
+import net.pujakarya.dmgdashboard.data.IdeaMatch
 import net.pujakarya.dmgdashboard.data.IdeasResponse
 import net.pujakarya.dmgdashboard.data.IndexResponse
 import net.pujakarya.dmgdashboard.data.LibraryData
 import net.pujakarya.dmgdashboard.data.LogResponse
+import net.pujakarya.dmgdashboard.data.MatchAnswer
+import net.pujakarya.dmgdashboard.data.MatchPost
+import net.pujakarya.dmgdashboard.data.MatchesResponse
 import net.pujakarya.dmgdashboard.data.MonthData
 import net.pujakarya.dmgdashboard.data.Post
 import net.pujakarya.dmgdashboard.data.PostTag
@@ -32,6 +36,8 @@ import net.pujakarya.dmgdashboard.data.Prefs
 import net.pujakarya.dmgdashboard.data.RefreshResponse
 import net.pujakarya.dmgdashboard.data.SetIdeasRequest
 import net.pujakarya.dmgdashboard.data.SetIdeasResponse
+import net.pujakarya.dmgdashboard.data.SetMatchesRequest
+import net.pujakarya.dmgdashboard.data.SetMatchesResponse
 import net.pujakarya.dmgdashboard.data.SetPostTagsRequest
 import net.pujakarya.dmgdashboard.data.SetPostTagsResponse
 import net.pujakarya.dmgdashboard.data.StatusResponse
@@ -58,6 +64,9 @@ data class PostFilter(
     val query: String = "",
     val opened: Int = 0, // goes up when the filters are set from another screen, so the search box resets
 )
+
+/** An answer to a suggested match that isn't saved yet: published with these posts, or (published = false) none of them. */
+data class MatchDraft(val published: Boolean, val posts: List<MatchPost>)
 
 data class UpdateUi(
     val checking: Boolean = false,
@@ -97,6 +106,10 @@ data class UiState(
     val compareLoading: Set<String> = emptySet(),
     val ideaEdits: Map<String, IdeaChange> = emptyMap(),
     val savingIdeas: Boolean = false,
+    val matches: List<IdeaMatch> = emptyList(), // waiting for an answer; empty with an engine before 1.8.0
+    val matchDrafts: Map<String, MatchDraft> = emptyMap(),
+    val savingMatches: Boolean = false,
+    val matchesOpen: Boolean = false,
     val library: Map<String, LibraryData> = emptyMap(), // year -> all its posts
     val postFilter: PostFilter = PostFilter(),
     val postTags: Map<String, PostTag> = emptyMap(),
@@ -107,12 +120,13 @@ data class UiState(
      * whose year isn't loaded yet and for engines older than 1.5.0.
      */
     val postSources: List<String>
-        get() {
-            val period = postFilter.period
-            val years = index?.library?.years?.map { it.year }
-            if (period.length == 6) return listOf(period.take(4).takeIf { years != null && it in years && it in library } ?: period)
-            return (years ?: index?.months?.map { it.ym }.orEmpty()).filter { period == "ALL" || it.startsWith(period) }
-        }
+        get() = sourcesFor(postFilter.period)
+
+    fun sourcesFor(period: String): List<String> {
+        val years = index?.library?.years?.map { it.year }
+        if (period.length == 6) return listOf(period.take(4).takeIf { years != null && it in years && it in library } ?: period)
+        return (years ?: index?.months?.map { it.ym }.orEmpty()).filter { period == "ALL" || it.startsWith(period) }
+    }
 
     /** Posts of a year or month file, null while it isn't loaded. */
     fun sourcePosts(key: String): List<Post>? = if (key.length == 4) library[key]?.posts else monthData(key)?.posts
@@ -144,6 +158,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val lang = if (prefs.langEn) Lang.EN else Lang.ID
         val cachedIndex = decode(cache.read("index"), IndexResponse.serializer())
         val cachedIdeas = decode(cache.read("ideas"), IdeasResponse.serializer())
+        val cachedMatches = decode(cache.read("matches"), MatchesResponse.serializer())
         val cachedLog = decode(cache.read("log"), LogResponse.serializer())
         val ym = pickMonth(cachedIndex, null)
         val cachedMonth = ym?.let { decode(cache.read("month_$it"), MonthData.serializer()) }
@@ -156,6 +171,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             selectedYm = ym,
             month = cachedMonth,
             ideas = cachedIdeas,
+            matches = cachedMatches?.matches.orEmpty(),
             log = cachedLog,
         )
         if (_state.value.configured) { refreshAll(); ym?.let { loadPreviousMonth(it) } }
@@ -194,6 +210,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is MonthData -> if (!obj.ok) obj.error else null
             is LibraryData -> if (!obj.ok) obj.error else null
             is IdeasResponse -> if (!obj.ok) obj.error else null
+            is MatchesResponse -> if (!obj.ok) obj.error else null
             is LogResponse -> if (!obj.ok) obj.error else null
             is StatusResponse -> if (!obj.ok) obj.error else null
             is RefreshResponse -> if (!obj.ok) obj.error else null
@@ -234,6 +251,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshAll() {
         refreshIndex(forceMonth = true)
         loadIdeas()
+        loadMatches()
         loadLog()
     }
 
@@ -254,7 +272,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val changed = old?.generatedAt != idx.generatedAt
                 afterIndex(idx, forceMonth = forceMonth || changed)
                 if (changed && old != null) {
-                    loadIdeas(); loadLog()
+                    loadIdeas(); loadMatches(); loadLog()
                     // months kept for Compare and Posts that changed on the engine (e.g. tags sent from the website)
                     val before = old.months.associate { it.ym to it.updatedAt }
                     idx.months.filter { it.ym in _state.value.compareMonths && before[it.ym] != it.updatedAt }.forEach { reloadMonth(it.ym) }
@@ -305,6 +323,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(ideas = r, ideasLoading = false) }
             } catch (e: Throwable) {
                 _state.update { it.copy(ideasLoading = false, error = errorText(e)) }
+            }
+        }
+    }
+
+    /** Quiet on errors: an engine before 1.8.0 doesn't know this, and the saved list stays. */
+    private fun loadMatches() {
+        viewModelScope.launch {
+            runCatching { call(mapOf("action" to "matches"), MatchesResponse.serializer(), "matches") }.onSuccess { r ->
+                val ids = r.matches.map { it.id }.toSet()
+                _state.update { it.copy(matches = r.matches, matchDrafts = it.matchDrafts.filterKeys { k -> k in ids }) }
             }
         }
     }
@@ -436,7 +464,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setPostFilter(f: PostFilter) = _state.update { it.copy(postFilter = f) }
 
-    fun loadPosts() = _state.value.postSources.forEach { if (it.length == 4) loadLibrary(it) else loadCompareMonth(it) }
+    fun loadPosts(sources: List<String> = _state.value.postSources) = sources.forEach { if (it.length == 4) loadLibrary(it) else loadCompareMonth(it) }
 
     /** Shows the saved copy first and downloads the year only when the index says it changed. */
     private fun loadLibrary(year: String) {
@@ -558,10 +586,57 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 loadIdeas()
+                loadMatches()
                 loadLog()
             } catch (e: Throwable) {
                 _state.update { it.copy(savingIdeas = false, message = errorText(e)) }
             }
+        }
+    }
+
+    /* ---------------- Likely matches between ideas and published posts ---------------- */
+
+    fun openMatches() = _state.update { it.copy(tab = Tab.IDEAS, creatorDetail = null, matchesOpen = true) }
+    fun closeMatches() = _state.update { it.copy(matchesOpen = false) }
+
+    /** draft = null takes the answer back. */
+    fun answerMatch(id: String, draft: MatchDraft?) = _state.update {
+        it.copy(matchDrafts = if (draft == null) it.matchDrafts - id else it.matchDrafts + (id to draft))
+    }
+
+    fun discardMatchDrafts() = _state.update { it.copy(matchDrafts = emptyMap()) }
+
+    fun saveMatches() {
+        val st = _state.value
+        if (st.matchDrafts.isEmpty() || st.savingMatches) return
+        viewModelScope.launch {
+            _state.update { it.copy(savingMatches = true) }
+            var confirmed = 0
+            var rejected = 0
+            val failed = mutableListOf<String>()
+            val error = try {
+                st.matchDrafts.map { (id, d) -> MatchAnswer(id, d.published, d.posts.flatMap { p -> p.links.map { it.url } }) }.chunked(100).forEach { part -> // the engine takes 100 per call
+                    val raw = engine.postRaw(st.engineUrl, AppJson.encodeToString(SetMatchesRequest.serializer(), SetMatchesRequest(st.accessCode, "setMatches", part)))
+                    val r = withContext(Dispatchers.Default) { AppJson.decodeFromString(SetMatchesResponse.serializer(), raw) }
+                    if (!r.ok) throw EngineException(r.error ?: "ERROR", r.error ?: "ERROR")
+                    confirmed += r.confirmed
+                    rejected += r.rejected
+                    failed += r.failed.map { f -> (f.title ?: f.id ?: "?") + " (" + (f.error ?: "") + ")" }
+                    val done = part.map { it.id }.toSet() - r.failed.mapNotNull { it.id }.toSet()
+                    _state.update { it.copy(matches = it.matches.filter { m -> m.id !in done }, matchDrafts = it.matchDrafts - done) }
+                }
+                null
+            } catch (e: Throwable) {
+                errorText(e)
+            }
+            _state.update {
+                it.copy(
+                    savingMatches = false,
+                    message = error ?: (t("Tersimpan: $confirmed ide ditandai tayang, $rejected tidak cocok.", "Saved: $confirmed ideas marked published, $rejected not a match.") +
+                        if (failed.isNotEmpty()) t(" ${failed.size} gagal: ", " ${failed.size} failed: ") + failed.joinToString("; ") else ""),
+                )
+            }
+            if (confirmed + rejected > 0) { loadIdeas(); loadMatches(); loadLog() }
         }
     }
 
@@ -573,7 +648,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectTab(tab: Tab) {
-        if (tab == Tab.COMPARE) openCompare() else _state.update { it.copy(tab = tab, creatorDetail = null) }
+        if (tab == Tab.COMPARE) openCompare() else _state.update { it.copy(tab = tab, creatorDetail = null, matchesOpen = false) }
     }
     fun openCreator(key: String) = _state.update { it.copy(tab = Tab.HOME, creatorDetail = key) }
     fun closeCreator() = _state.update { it.copy(creatorDetail = null) }

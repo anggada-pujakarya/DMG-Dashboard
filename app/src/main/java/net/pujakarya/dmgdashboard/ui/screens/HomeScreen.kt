@@ -104,6 +104,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel, expanded: Boolean) {
         ) {
             state.error?.let { NoteBanner(it, warn = true) }
             UpdateBanner(state, vm)
+            MatchReminder(state.matches.size, vm::openMatches)
             SyncCard(state, vm)
             val month = state.month?.takeIf { it.ym == state.selectedYm }
             when {
