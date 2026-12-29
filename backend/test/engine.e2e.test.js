@@ -47,7 +47,9 @@ const PropertiesService = { getScriptProperties: () => ({
   setProperty: (k, v) => { if (String(v).length > 9000) throw new Error('Property too large: ' + k + ' ' + String(v).length); propsMap[k] = String(v); },
   deleteProperty: k => { delete propsMap[k]; },
 }) };
-const LockService = { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) };
+let lockedBy = null; // one holder at a time, like the real script lock
+const LockService = { getScriptLock: () => { const me = {}; return { tryLock: () => { if (lockedBy && lockedBy !== me) return false; lockedBy = me; return true; }, releaseLock: () => { if (lockedBy === me) lockedBy = null; } }; } };
+let duringGemini = null; // what somebody else does while Gemini is answering
 let triggers = [];
 function builder(fn) {
   const t = { fn };
@@ -98,6 +100,8 @@ const UrlFetchApp = { fetch: (url, opts) => {
     { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
   ] });
   geminiCalls++;
+  assert.strictEqual(lockedBy, null, 'nobody is locked out while Gemini answers');
+  if (duringGemini) { const f = duringGemini; duringGemini = null; f(JSON.parse(opts.payload).contents[0].parts[0].text); }
   if (failNextGemini > 0) { failNextGemini--; return { getResponseCode: () => 503, getContentText: () => 'overloaded' }; }
   const req = JSON.parse(opts.payload);
   assert.ok(req.generationConfig.responseSchema, 'schema sent');
@@ -622,6 +626,62 @@ test('matches: Gemini out of quota keeps the run going and tries again next time
   assert.ok(tab[1][3].includes(m.posts[0].links[0].url), "Anya's column without a header keeps the links");
   assert.strictEqual(tab[0].length, 4, 'no column added');
   delete files.ideaMar; delete files.ideaFeb; delete files.trkFeb;
+  runNow();
+});
+
+test('saving while the engine is comparing: goes through, and the update neither loses nor repeats it', () => {
+  const tab = addIdeas('ideaBusy', 'Content Ideas January 2027 - Anya Malaika Gallery', 'Anya - Content Ideas', [['No.', 'Title / Working Title', 'Status', 'Post Link'],
+    ['1', 'Anya art 5 busy one', 'Proposed', ''], ['2', 'Anya art 6 busy two', 'Proposed', ''], ['3', 'Anya art 7 busy three', 'Proposed', '']]);
+  runNow();
+  const m = t => matches().find(x => x.title === t);
+  const [one, two] = [m('Anya art 5 busy one'), m('Anya art 6 busy two')];
+  addIdeas('ideaBusy2', 'Content Ideas February 2027 - Anya Malaika Gallery', 'Anya - Content Ideas', [['No.', 'Title / Working Title', 'Status'], ['1', 'Anya art 8 newcomer', 'Proposed']]);
+  let seen = null;
+  duringGemini = () => {
+    assert.strictEqual(ctx.runJob(), false, 'no second update next to the first');
+    seen = postTo({ action: 'setMatches', changes: [{ id: one.id, published: true, links: [one.posts[0].links[0].url] }, { id: two.id, published: false, links: two.posts.flatMap(p => p.links.map(l => l.url)) }] });
+  };
+  runNow();
+  assert.deepStrictEqual([seen.confirmed, seen.rejected], [1, 1]);
+  assert.strictEqual(tab[1][2], 'Completed / Validated');
+  assert.strictEqual(ideaBy('Anya art 5 busy one').status, 'PUBLISHED');
+  assert.ok(!m('Anya art 5 busy one') && !m('Anya art 6 busy two'), 'answers kept');
+  assert.ok(m('Anya art 7 busy three') && m('Anya art 8 newcomer'), 'and so is what the engine found');
+  assert.ok(!propsMap.JOB && !propsMap.RUN_UNTIL && lockedBy === null);
+
+  // tags saved while Gemini writes about that month
+  const post = get({ action: 'month', ym: '202611', code: code() }).posts.find(p => p.link === 'https://youtu.be/d6');
+  files.trk11.tabs['Campaign Tracker - November 2026'].find(x => x[5] === 'https://youtu.be/d7')[11] = 999;
+  files.trk11.updated = new Date('2026-12-22T00:00:00Z');
+  duringGemini = () => { assert.strictEqual(postTo({ action: 'setPostTags', changes: [{ ...post, status: 'PAID' }] }).updated, 1); };
+  runNow();
+  assert.ok(propsMap.JOB, 'reads that month again in the next execution');
+  ctx.runJob();
+  assert.ok(!propsMap.JOB);
+  const after = get({ action: 'month', ym: '202611', code: code() });
+  assert.strictEqual(after.posts.find(p => p.id === post.id).paid, true);
+  assert.strictEqual(after.posts.find(p => p.link === 'https://youtu.be/d7').likes, 999);
+  postTo({ action: 'setPostTags', changes: [{ ...post, status: 'ORGANIC' }] });
+
+  // an execution that was killed: the watchdog takes over once its time is up
+  propsMap.JOB = JSON.stringify({ id: '1', trigger: 'MANUAL', startedAtMs: Date.now(), steps: ['scan'], stepIndex: 0, notes: [], errors: [], aiCalls: 0, stats: {} });
+  propsMap.RUN_UNTIL = String(Date.now() + 1000);
+  ctx.resumeNow();
+  assert.ok(propsMap.JOB && /sedang berjalan/.test(logs[logs.length - 1]));
+  propsMap.RUN_UNTIL = String(Date.now() - 1);
+  ctx.runJob();
+  assert.ok(!propsMap.JOB);
+
+  // new script saved in the middle of a first run: goes on where that run was
+  const doc = JSON.parse(dataFiles['ideas_locs.json'].content);
+  doc._sync.checked[ideaBy('Anya art 7 busy three').id] = 0;
+  dataFiles['ideas_locs.json'].content = JSON.stringify(doc);
+  propsMap.JOB = JSON.stringify({ id: '2', trigger: 'MANUAL', startedAtMs: Date.now(), steps: ['scan', 'index', 'ideas', 'index', 'suggest', 'timeline'], stepIndex: 4, notes: [], errors: [], aiCalls: 3, stats: {} });
+  suggestPrompts.length = 0;
+  ctx.runJob();
+  assert.ok(!propsMap.JOB);
+  assert.deepStrictEqual([...new Set(suggestPrompts.flatMap(p => p.ideas.map(i => i.title)))], ['Anya art 7 busy three']);
+  delete files.ideaBusy; delete files.ideaBusy2;
   runNow();
 });
 
