@@ -23,20 +23,19 @@ const S = {
   index: LS.get("index", null),
   months: {},                      // ym -> MonthData (memory; localStorage keeps the last few)
   ideas: LS.get("ideas", null),
-  log: LS.get("log", null),
   selectedYm: null,
-  cmpA: null, cmpB: null, cmpCreator: "DEDY",
+  cmpA: null, cmpB: null, cmpCreator: "DEDY", cmpOpen: {},
   edits: LS.get("edits", {}),      // ideaId -> { decision, note }
   idF: { ...ID_DEFAULT },
   sheet: null,                     // open filter panel: "posts" | "ideas"
   allGadgets: false,               // the panel lists every gadget, not only the most discussed
   deciding: {},                    // ideaId -> true while a saved decision is being changed
-  postF: {}, rankP: {},
+  rankP: {},
   tags: LS.get("tags", {}),        // postId -> the post as seen + { status: ORGANIC|PAID }, not sent yet
   poF: { ...PO_DEFAULT },
   poReq: {},                       // month or year -> index stamp it was last requested for (Posts screen)
   libs: {},                        // "2026" -> every post of that year, compact (memory + localStorage)
-  loading: { index: false, month: false, ideas: false, log: false, cmp: false },
+  loading: { index: false, month: false, ideas: false, cmp: false },
   refreshing: false, polling: false, saving: false, connecting: false,
   error: null, setupError: null,
 };
@@ -101,7 +100,6 @@ const Fmt = {
       IDEAS: tr("Edit status ide", "Idea status edit"), CLIENT: tr("Keputusan klien", "Client decisions"),
       TAGS: tr("Tanda Organik/Paid", "Organic/Paid tags") }[t]) || t || "-";
   },
-  runStatus(s) { return ({ SUCCESS: tr("Berhasil", "Success"), PARTIAL: tr("Sebagian", "Partial"), FAILED: tr("Gagal", "Failed") }[s]) || s || "-"; },
 };
 const TYPE_ORDER = ["LONG_VIDEO", "SHORT_VIDEO", "CAROUSEL", "PHOTO", "LIVE", "STORY", "OTHER"];
 const OWN = ["YT", "IG", "TT"];
@@ -285,13 +283,6 @@ async function loadIdeas() {
   finally { S.loading.ideas = false; render(); }
 }
 
-async function loadLog() {
-  S.loading.log = true; render();
-  try { const r = await api({ action: "log" }); S.log = r; LS.set("log", r); }
-  catch (e) { toast(errorText(e)); }
-  finally { S.loading.log = false; render(); }
-}
-
 async function manualRefresh() {
   if (S.refreshing || S.polling) return;
   S.refreshing = true; render();
@@ -323,7 +314,7 @@ async function poll() {
   toast(tr("Data sudah diperbarui.", "Data updated."));
   await loadIndex();
   if (S.selectedYm) loadMonth(S.selectedYm, true);
-  loadIdeas(); loadLog();
+  loadIdeas();
 }
 
 /* ---------------- decisions ---------------- */
@@ -357,7 +348,7 @@ async function saveDecisions() {
     let msg = tr(`Keputusan terkirim: ${r.updated} ide. Tim PUJAKARYA bisa melihatnya di sheet.`, `Decisions sent: ${r.updated} ideas. The PUJAKARYA team can see them in the sheets.`);
     if ((r.failed || []).length) msg += tr(` ${r.failed.length} gagal: `, ` ${r.failed.length} failed: `) + r.failed.map(f => (f.title || f.id) + " (" + f.error + ")").join("; ");
     toast(msg, 7000);
-    loadIdeas(); loadLog();
+    loadIdeas();
   } catch (e) { toast(errorText(e), 7000); }
   finally { S.saving = false; render(); }
 }
@@ -402,7 +393,6 @@ async function saveTags() {
     toast(msg, 7000);
     for (const ym of months) await loadMonth(ym, true); // the totals and average ER changed too
     if (libYears()) loadIndex(); // tells which yearly file changed
-    loadLog();
   } catch (e) { toast(errorText(e), 7000); }
   finally { S.saving = false; render(); }
 }
@@ -664,7 +654,6 @@ function homeScreen() {
   if (m) {
     body += versusCard(m) + goalsCard(m) + keySummary(m);
     body += `<div class="two">${creatorCard(m, "DEDY")}${creatorCard(m, "ANYA")}</div>`;
-    body += contentCountsCard();
     body += sheetCta(m);
   } else if (S.loading.month || S.loading.index) body += card(progress() + `<div class="c2">${tr("Memuat data…", "Loading data…")}</div>`);
   else if (!months.length) body += card(empty(tr("Belum ada data", "No data yet"), tr("Engine belum menyelesaikan pembaruan pertama. Coba lagi beberapa menit lagi.", "The engine hasn't finished its first update yet. Try again in a few minutes.")));
@@ -706,9 +695,8 @@ function creatorScreen(key) {
   plats.filter(p => p.metrics.paidBoost && p.metrics.paidBoost.contents > 0).forEach(p => { op += `<div class="label-l">${esc(Fmt.platform(p.platform))}</div>` + organicPaidTable(p.metrics, true); });
   op += `<div class="body-s cm">${tr("Rata-rata ER = rata-rata ER tiap konten. ER keseluruhan = total engagement ÷ total views.", "Average ER = mean of each post's ER. Overall ER = total engagement ÷ total views.")}</div>`;
 
-  let met = sectTitle(tr("Perolehan performa", "Performance totals"), tr("Grand total & dipisah per platform", "Grand total & split by platform"));
-  met += `<div class="kpis">${kpi("Views", Fmt.num(t.views), null, "on")}${kpi(tr("Komentar", "Comments"), Fmt.num(t.comments), null, "on")}${kpi("Share & Repost", Fmt.num(t.shares), null, "on")}${kpi("Saves", Fmt.num(t.saves), null, "on")}${kpi("Likes", Fmt.num(t.likes), null, "on")}</div>`;
-  met += `<hr class="div"><div class="label-l">${tr("Views per platform", "Views by platform")}</div>`;
+  let met = sectTitle(tr("Performa per platform", "Performance by platform"), "Views, engagement & ER");
+  met += `<div class="label-l">Views</div>`;
   met += hbars(plats.map((p, i) => [Fmt.platform(p.platform), p.metrics.views, `var(--s${Math.min(i, 6)})`]));
   met += `<hr class="div">`;
   const all = plats.map(p => p.metrics).concat([t]);
@@ -718,7 +706,7 @@ function creatorScreen(key) {
   met += `<div class="body-s cm">${tr('"-" = data tidak tersedia di platform itu (mis. YouTube tidak punya data share & saves) atau belum diisi.', '"-" = not available on that platform (e.g. YouTube has no share & save data) or not filled in yet.')}</div>`;
 
   const left = [card(summary, cls(key)), card(vol), card(op), card(met)].join("");
-  const right = [rankingsCard(m, c), contentList(m, key), sheetCta(m)].join("");
+  const right = [rankingsCard(m, c), postsLink(m, key), sheetCta(m)].join("");
   return hdr + `<main class="page ${cls(key)}"><div class="two"><div class="col">${left}</div><div class="col">${right}</div></div></main>`;
 }
 
@@ -754,27 +742,13 @@ function postCard(p, ins, rank, top, avgEr) {
   if (p.link) h += `<div><a class="btn outline" href="${esc(p.link)}" target="_blank" rel="noopener">${tr("Lihat konten ↗", "View post ↗")}</a></div>`;
   return `<div class="post">${h}</div>`;
 }
-function contentList(m, key) {
-  const f = S.postF[key] || (S.postF[key] = { platform: "ALL", type: "ALL", limit: 30 });
-  const all = (m.posts || []).filter(p => p.creator === key);
-  const plats = ["ALL"].concat(["YT", "IG", "TT", "PARTNER"].filter(p => all.some(x => x.platform === p)));
-  const types = ["ALL"].concat(TYPE_ORDER.filter(t => all.some(x => x.type === t)));
-  const list = all.filter(p => (f.platform === "ALL" || p.platform === f.platform) && (f.type === "ALL" || p.type === f.type));
-  let h = sectTitle(tr("Semua konten tayang", "All published content"), tr(`${list.length} konten · ketuk ↗ untuk membuka`, `${list.length} posts · tap ↗ to open`));
-  h += `<div class="row wrap">${dropdown("postp", f.platform, plats.map(p => [p, p === "ALL" ? tr("Semua platform", "All platforms") : Fmt.platform(p)]), "Platform")}
-    ${dropdown("postt", f.type, types.map(t => [t, t === "ALL" ? tr("Semua jenis", "All types") : Fmt.type(t)]), tr("Jenis konten", "Content type"))}</div>`;
-  h += `<div class="list">${list.slice(0, f.limit).map(p => {
-    const metric = p.type === "STORY" ? tr("Story · metrik tidak dihitung (-)", "Story · metrics not tracked (-)") : p.pending ? tr("Metrik belum diisi (-)", "Metrics not filled in yet (-)")
-      : `${Fmt.compact(p.views)} views · ${Fmt.compact(p.eng)} eng · ER ${Fmt.pct(p.er)}`;
-    return `<div class="postrow"><div><span class="label-m strong">${esc(Fmt.date(p.date) + " · " + Fmt.platform(p.platform) + " · " + Fmt.type(p.type) + (p.paid ? " · Paid Boost" : ""))}</span>
-      <span class="body-s">${esc(p.desc)}</span>${p.collab ? `<span class="label-s cm">${tr("Kolaborasi: ", "Collab: ")}${esc(p.collab)}</span>` : ""}
-      <span class="label-s c2 num">${esc(metric)}</span></div>${p.link ? `<a class="linkbtn" href="${esc(p.link)}" target="_blank" rel="noopener" aria-label="${tr("Buka konten", "Open post")}">↗</a>` : ""}</div>`;
-  }).join("")}</div>`;
-  if (list.length > f.limit) h += `<div><button class="btn text" data-act="postmore">${tr(`Tampilkan lebih banyak (${list.length - f.limit})`, `Show more (${list.length - f.limit})`)}</button></div>`;
-  return card(h);
+/** The posts themselves live in the Posts tab, opened with this creator and month already chosen. */
+function postsLink(m, key) {
+  const n = (m.posts || []).filter(p => p.creator === key && p.type !== "STORY").length;
+  return card(sectTitle(tr("Semua konten tayang", "All published content"), tr(`${n} konten di luar Story`, `${n} posts excluding Stories`)) +
+    `<div><button class="btn outline" data-act="monthposts" data-v="${key}">${tr("Lihat semua konten ›", "See all posts ›")}</button></div>`);
 }
 
-/* ---------------- screens: posts (search & Organic / Paid Boost tags) ---------------- */
 const indexYms = () => ((S.index && S.index.months) || []).map(m => m.ym);
 const indexYears = () => [...new Set(indexYms().map(ym => ym.slice(0, 4)))].sort().reverse();
 /** Files behind the chosen period: one month, or one compact file per year (month files if the engine is older than 1.5.0). */
@@ -863,7 +837,9 @@ function postResults(scope) {
   const loading = ks.some(k => S.loading["p" + k]), missing = ks.filter(k => !sourceData(k) && !S.loading["p" + k]);
   const pages = Math.max(1, Math.ceil(list.length / PO_PAGE)), page = Math.min(f.page, pages - 1), from = page * PO_PAGE;
   const shown = list.slice(from, from + PO_PAGE);
-  let h = `<div class="span"><div class="label-l c2" role="status">${tr(`${Fmt.num(list.length)} konten`, `${Fmt.num(list.length)} posts`)} · ${esc(periodLabel())}</div>
+  // like the summaries in Ideas, the overview steps aside once someone is looking for something
+  const overview = !f.q.trim() && !postFilters().length && f.type === "ALL" && !page;
+  let h = (overview ? contentCountsCard() : "") + `<div class="span"><div class="label-l c2" role="status">${tr(`${Fmt.num(list.length)} konten`, `${Fmt.num(list.length)} posts`)} · ${esc(periodLabel())}</div>
     ${list.length ? `<div class="body-s cm">${tr("Label Organik / Paid Boost di kartu bisa diketuk untuk mengubahnya.", "Tap the Organic / Paid Boost label on a post to change it.")}</div>` : ""}</div>`;
   if (loading) h += `<div class="span">${progress()}</div>`;
   if (missing.length && !loading) h += `<div class="span">${note(tr("Belum bisa dimuat: ", "Couldn't load: ") + missing.map(k => (k.length === 4 ? k : Fmt.ym(k))).join(", "), true)}<div style="margin-top:8px"><button class="btn outline sm" data-act="poretry">${tr("Coba lagi", "Try again")}</button></div></div>`;
@@ -965,8 +941,7 @@ function contentCountsCard() {
   const rows = (typed ? TYPE_ORDER.filter(t => t !== "STORY" && all[t]) : []).map(t => [Fmt.type(t), ...data.map(d => Fmt.num(d[t] || 0))]);
   rows.push([tr("Total di luar Story", "Total excl. Stories"), ...data.map(d => Fmt.num(noStory(d)))], ["Story", ...data.map(d => Fmt.num(d.STORY || 0))]);
   return card(sectTitle(tr("Konten tayang per jenis", "Published content by type"), since() + " · " + "Dedy & Anya") +
-    table(`1.4fr ${cols.map(() => "1fr").join(" ")}`, years.concat(tr("Total", "Lifetime")), rows, { boldLast: true }) +
-    `<div><button class="btn outline" data-act="allposts">${tr("Lihat & urutkan semua konten ›", "See & sort all posts ›")}</button></div>`);
+    table(`1.4fr ${cols.map(() => "1fr").join(" ")}`, years.concat(tr("Total", "Lifetime")), rows, { boldLast: true }), "span");
 }
 
 /* ---------------- screens: compare ---------------- */
@@ -1005,14 +980,21 @@ function channelCompare(platform, ca, cb, ma, mb) {
   const R = [];
   const sec = l => R.push({ sec: l });
   const row = (l, va, vb, kind, sub) => R.push({ l, va, vb, kind, sub });
-  sec(tr("Konten", "Content"));
-  row(tr("Konten tayang (non-Story)", "Posts (non-Story)"), a.contents || 0, b.contents || 0, "count");
-  types.forEach(t => row(Fmt.type(t), ka[t] || 0, kb[t] || 0, "count", true));
-  sec("Views"); row("Total", a.views, b.views, "num"); row(org, o(a).views, o(b).views, "num", true); row("Paid Boost", pb(a).views, pb(b).views, "num", true);
-  sec("Engagement"); row("Total", a.engagements, b.engagements, "num"); row(org, o(a).engagements, o(b).engagements, "num", true); row("Paid Boost", pb(a).engagements, pb(b).engagements, "num", true);
-  row("Likes", a.likes, b.likes, "num", true); row(tr("Komentar", "Comments"), a.comments, b.comments, "num", true); row("Share & Repost", a.shares, b.shares, "num", true); row("Saves", a.saves, b.saves, "num", true);
-  sec(tr("Rata-rata ER", "Average ER")); row("Total", a.avgEr, b.avgEr, "pct"); row(org, o(a).avgEr, o(b).avgEr, "pct", true); row("Paid Boost", pb(a).avgEr, pb(b).avgEr, "pct", true); row(tr("ER keseluruhan", "Overall ER"), a.overallEr, b.overallEr, "pct", true);
-  sec("Followers"); row(tr("Akhir bulan", "End of month"), fa1, fb1, "num"); row(tr("Pertumbuhan", "Growth"), isNum(fa0) && isNum(fa1) ? fa1 - fa0 : null, isNum(fb0) && isNum(fb1) ? fb1 - fb0 : null, "num", true);
+  const posts = tr("Konten tayang (non-Story)", "Posts (non-Story)"), avgEr = tr("Rata-rata ER", "Average ER"), open = !!S.cmpOpen[platform];
+  if (!open) {
+    row(posts, a.contents || 0, b.contents || 0, "count");
+    row("Views", a.views, b.views, "num"); row(org, o(a).views, o(b).views, "num", true);
+    row("Engagement", a.engagements, b.engagements, "num"); row(avgEr, a.avgEr, b.avgEr, "pct"); row("Followers", fa1, fb1, "num");
+  } else {
+    sec(tr("Konten", "Content"));
+    row(posts, a.contents || 0, b.contents || 0, "count");
+    types.forEach(t => row(Fmt.type(t), ka[t] || 0, kb[t] || 0, "count", true));
+    sec("Views"); row("Total", a.views, b.views, "num"); row(org, o(a).views, o(b).views, "num", true); row("Paid Boost", pb(a).views, pb(b).views, "num", true);
+    sec("Engagement"); row("Total", a.engagements, b.engagements, "num"); row(org, o(a).engagements, o(b).engagements, "num", true); row("Paid Boost", pb(a).engagements, pb(b).engagements, "num", true);
+    row("Likes", a.likes, b.likes, "num", true); row(tr("Komentar", "Comments"), a.comments, b.comments, "num", true); row("Share & Repost", a.shares, b.shares, "num", true); row("Saves", a.saves, b.saves, "num", true);
+    sec(avgEr); row("Total", a.avgEr, b.avgEr, "pct"); row(org, o(a).avgEr, o(b).avgEr, "pct", true); row("Paid Boost", pb(a).avgEr, pb(b).avgEr, "pct", true); row(tr("ER keseluruhan", "Overall ER"), a.overallEr, b.overallEr, "pct", true);
+    sec("Followers"); row(tr("Akhir bulan", "End of month"), fa1, fb1, "num"); row(tr("Pertumbuhan", "Growth"), isNum(fa0) && isNum(fa1) ? fa1 - fa0 : null, isNum(fb0) && isNum(fb1) ? fb1 - fb0 : null, "num", true);
+  }
   const f = (k, v) => (k === "count" ? (isNum(v) ? Fmt.num(v) : "-") : k === "pct" ? Fmt.pct(v) : Fmt.compact(v));
   const rows = R.map(r => {
     if (r.sec) return `<div class="tr sec"><span>${esc(r.sec)}</span></div>`;
@@ -1020,7 +1002,8 @@ function channelCompare(platform, ca, cb, ma, mb) {
     return `<div class="tr"><span class="${r.sub ? "sub" : ""}">${esc(r.l)}</span><span class="r">${esc(f(r.kind, r.va))}</span><span class="r semi">${esc(f(r.kind, r.vb))}</span><span class="r label-s ${dc}">${esc(dt)}</span></div>`;
   }).join("");
   return card(sectTitle(platform === "TOTAL" ? tr("Semua kanal", "All channels") : Fmt.platform(platform), null, "on") +
-    `<div class="tbl" style="--cols:1.5fr 1fr 1fr .9fr"><div class="tr head"><span></span><span class="r">${esc(Fmt.ym(ma.ym, true))}</span><span class="r">${esc(Fmt.ym(mb.ym, true))}</span><span class="r">Δ</span></div>${rows}</div>`, "p14");
+    `<div class="tbl" style="--cols:1.5fr 1fr 1fr .9fr"><div class="tr head"><span></span><span class="r">${esc(Fmt.ym(ma.ym, true))}</span><span class="r">${esc(Fmt.ym(mb.ym, true))}</span><span class="r">Δ</span></div>${rows}</div>
+    <div><button class="linkbtn" data-act="cmpmore" data-v="${platform}" aria-expanded="${open}">${open ? tr("Ringkas", "Show less") : tr("Lihat semua angka", "Show all numbers")}</button></div>`, "p14");
 }
 function compareColumn(key, ma, mb) {
   const ca = creatorOf(ma, key), cb = creatorOf(mb, key);
@@ -1187,21 +1170,10 @@ function renderSaveBar() {
 
 /* ---------------- screens: settings ---------------- */
 function settingsScreen() {
-  const idx = S.index;
-  let lang = sectTitle(tr("Bahasa", "Language"), tr("Semua menu dan hasil analisis AI ikut berganti.", "All menus and AI analysis switch too.")) + `<div>${langToggle()}</div>`;
-  const entries = (S.log && S.log.entries) || [];
-  let log = sectTitle("Update Log", tr("Riwayat pembaruan data (otomatis Jumat 17:00 WIB & manual) dan keputusan klien", "Data update history (auto Fri 17:00 WIB & manual) and client decisions"));
-  if (S.loading.log) log += progress();
-  log += entries.length ? entries.slice(0, 30).map(e => `<div class="logentry"><div class="row"><span class="label-l grow">${esc(Fmt.dateTime(e.at))}</span>${pill(Fmt.runStatus(e.status), e.status === "SUCCESS" ? "st-PUBLISHED" : e.status === "FAILED" ? "st-REJECTED" : "st-ADAPTED")}</div>
-      <span class="label-m c2">${esc(Fmt.trigger(e.trigger))}</span><span class="body-s">${esc(bi(e.summary) || "-")}</span>
-      ${(e.errors || []).length ? `<details class="err"><summary>${tr(`Lihat detail kendala (${e.errors.length})`, `See issue details (${e.errors.length})`)}</summary><ul class="body-s c2">${e.errors.map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>` : ""}</div>`).join("")
-    : `<div class="body-m c2">${tr("Belum ada riwayat.", "No history yet.")}</div>`;
-  log += `<div><button class="btn outline sm" data-act="reloadlog">${tr("Muat ulang log", "Reload log")}</button></div>`;
-  let conn = sectTitle(tr("Koneksi engine", "Engine connection"), tr("Data diambil dari engine Apps Script milik PUJAKARYA", "Data comes from PUJAKARYA's Apps Script engine"));
-  conn += `<div class="body-m">${idx ? tr("Terhubung · engine v", "Connected · engine v") + esc(idx.engineVersion || "?") + (idx.aiEnabled ? " · AI " + tr("aktif", "on") : tr(" · AI belum aktif", " · AI not configured")) : "-"}</div>`;
-  conn += `<div class="body-s c2">${tr("Kode akses tersimpan di browser ini saja.", "The access code is saved in this browser only.")}</div>`;
-  conn += `<div><button class="btn outline sm" data-act="signout">${tr("Keluar", "Sign out")}</button></div>`;
-  return header({ title: tr("Pengaturan", "Settings"), subtitle: null }) + `<main class="page"><div class="two"><div class="col">${card(lang)}${card(conn)}</div><div class="col">${card(log)}</div></div></main>`;
+  const lang = sectTitle(tr("Bahasa", "Language"), tr("Semua menu dan hasil analisis AI ikut berganti.", "All menus and AI analysis switch too.")) + `<div>${langToggle()}</div>`;
+  const access = sectTitle(tr("Akses", "Access"), tr("Kode akses tersimpan di browser ini saja.", "The access code is saved in this browser only.")) +
+    `<div><button class="btn outline sm" data-act="signout">${tr("Keluar", "Sign out")}</button></div>`;
+  return header({ title: tr("Pengaturan", "Settings"), subtitle: null }) + `<main class="page"><div class="two">${card(lang)}${card(access)}</div></main>`;
 }
 
 /* ---------------- setup (access code) ---------------- */
@@ -1227,14 +1199,14 @@ async function connect(url, code) {
     S.index = idx; LS.set("index", idx); S.selectedYm = pickMonth(idx, null);
     S.connecting = false; render();
     if (S.selectedYm) loadMonth(S.selectedYm);
-    loadIdeas(); loadLog();
+    loadIdeas();
   } catch (e) { S.connecting = false; S.setupError = errorText(e); render(); }
 }
 function signOut(msg) {
   ["code", "index", "ideas", "log", "edits", "tags"].forEach(LS.del);
   LS.get("mkeys", []).forEach(k => LS.del("m:" + k)); LS.del("mkeys");
   LS.get("libkeys", []).forEach(k => LS.del("lib:" + k)); LS.del("libkeys");
-  Object.assign(S, { code: "", index: null, ideas: null, log: null, months: {}, libs: {}, edits: {}, tags: {}, poReq: {}, setupError: msg || null });
+  Object.assign(S, { code: "", index: null, ideas: null, months: {}, libs: {}, edits: {}, tags: {}, poReq: {}, setupError: msg || null });
   render();
 }
 
@@ -1294,9 +1266,8 @@ document.addEventListener("click", e => {
     case "back": go("#/home"); break;
     case "refresh": manualRefresh(); break;
     case "rankp": { const k = route().creator; if (k) { S.rankP[k] = v; render(); } break; }
-    case "postmore": { const k = route().creator; if (k) { S.postF[k].limit += 30; render(); } break; }
+    case "monthposts": openPosts({ creator: v, period: S.selectedYm }); break;
     case "paid": e.preventDefault(); openPosts({ creator: v, status: "PAID", period: S.selectedYm || "ALL" }); break; // it sits inside the creator card's link
-    case "allposts": openPosts({}); break;
     case "pot": setFilter("type", v); break;
     case "sheet": S.sheet = v; S.allGadgets = false; renderSheet(); break;
     case "closesheet": document.getElementById("sheet").close(); break;
@@ -1309,6 +1280,7 @@ document.addEventListener("click", e => {
     case "poretry": S.poReq = {}; render(); break;
     case "tagdiscard": S.tags = {}; LS.set("tags", S.tags); render(); break;
     case "tagsave": saveTags(); break;
+    case "cmpmore": S.cmpOpen[v] = !S.cmpOpen[v]; render(); break; // both creators together, so they stay side by side
     case "cmpc": S.cmpCreator = v; render(); break;
     case "change": S.deciding[b.dataset.id] = true; render(); break;
     case "idmore": S.idF.limit += 40; render(); break;
@@ -1319,7 +1291,6 @@ document.addEventListener("click", e => {
     case "undo": delete S.edits[b.dataset.id]; delete S.deciding[b.dataset.id]; LS.set("edits", S.edits); render(); break;
     case "discard": S.edits = {}; LS.set("edits", S.edits); render(); break;
     case "save": saveDecisions(); break;
-    case "reloadlog": loadLog(); break;
     case "signout": signOut(); break;
   }
 });
@@ -1329,7 +1300,6 @@ document.addEventListener("change", e => {
   else if (act === "cmpa") { S.cmpA = el.value; render(); }
   else if (act === "cmpb") { S.cmpB = el.value; render(); }
   else if (act === "tag") { setTag(el.dataset.id, el.value); render(); }
-  else if (act === "postp" || act === "postt") { const f = S.postF[route().creator]; if (f) { f[act === "postp" ? "platform" : "type"] = el.value; f.limit = 30; render(); } }
   else if (act === "pog") setFilter("gadgets", el.checked ? S.poF.gadgets.concat(el.value) : S.poF.gadgets.filter(g => g !== el.value));
   else if (act && act.startsWith("f-")) setFilter(act.slice(2), el.value);
   else if (act === "pos-sort") { S.poF.sort = el.value; S.poF.page = 0; render(); }
@@ -1381,7 +1351,7 @@ addEventListener("visibilitychange", () => {
 let lastSync = 0;
 function sync() {
   lastSync = Date.now();
-  loadIndex(); loadIdeas(); loadLog();
+  loadIndex(); loadIdeas();
 }
 function boot() {
   loadGoals();
