@@ -42,6 +42,10 @@ Android app (this repo)  →  caches the latest data, works offline, self-update
   confirm, reject or choose another post, then **Save to sheets** writes the status and the links. Nothing is written before that, and a rejected match is not suggested again.
   Matches are not part of the data the client website loads. They are kept in the existing `ideas_locs.json`, so no new file is created. The first update after installing 1.8.0 compares every open idea and takes longer.
   To undo a published mark, set the idea back to Pending in the app; in the sheet, also remove the post link.
+- **Anya's Progress Timeline** (engine 1.9.0): at every update the engine also fills in the sheet `Progress Timeline - Anya MalaikaGallery` (found by name; override with the script property `TIMELINE_SHEET_ID`).
+  A row gets `Status Produksi` = Published and `Link Live Post` when the idea with the same title is published in Content Ideas, or after someone answers **Ya** next to a suggested post
+  (columns **Saran Tayang** / **Cocok?**, added after the last column; **Tidak** drops the suggestion). Titles that are open ideas in Content Ideas are confirmed in the app instead.
+  **Tanggal Tayang** and **Cek Jadwal** compare the real publish date with the plan. Rows already Published keep their status and link. Nothing from this sheet goes to the app or the website.
 - **Organic vs Paid Boost**: posts with `METRIC STATUS` = `PAID BOOST` are counted separately everywhere (views, engagement, average ER, overall ER), next to the holistic total.
 - The **Ideation Pool** is skipped on purpose, because it duplicates the Campaign Trackers.
 

@@ -16,11 +16,12 @@
  *    Campaign Tracker, then recalculates that month's numbers right away.
  *  - Keeps the ideas' Status column in step with the Campaign Trackers: an idea whose post link is in a tracker becomes
  *    published; for other ideas it looks for a likely post, and the team confirms or rejects it in the Android app.
+ *  - Fills in Anya's own "Progress Timeline" sheet from published posts. That sheet never reaches the app or the website.
  *
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.8.0';
+var ENGINE_VERSION = '1.9.0';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -43,6 +44,7 @@ var CONFIG = {
   RANK_GAP_PTS: 0.75,           // featured if within ±0.75 ER points of the organic average        // an idea is matched against posts from its month + the next 2
   GEMINI_MIN_INTERVAL_MS: 12000,
   IDEA_CHUNK: 20,
+  TIMELINE_NAME: 'Progress Timeline - Anya MalaikaGallery',
   SUGGEST_IDEAS: 100,           // ideas and posts compared in one Gemini call
   SUGGEST_POSTS: 250,
   LOG_KEEP: 60
@@ -1399,6 +1401,7 @@ function runStep_(job, step, start) {
   if (step === 'scan') done = stepScan_(job);
   else if (step.indexOf('month:') === 0) done = stepMonth_(job, step.slice(6), start);
   else if (step === 'suggest') done = stepSuggest_(job, start);
+  else if (step === 'timeline') done = stepTimeline_(job, start);
   else if (step === 'ideas') done = stepIdeas_(job, start);
   else if (step === 'index') done = stepIndex_(job);
   else done = true;
@@ -1438,7 +1441,7 @@ function stepScan_(job) {
   });
   job.trackers = trackers;
   job.stats.trackerFiles = yms.length;
-  job.steps = ['scan'].concat(steps, ['index', 'ideas', 'index', 'suggest']);
+  job.steps = ['scan'].concat(steps, ['index', 'ideas', 'index', 'suggest', 'timeline']);
   addNote_(job, 'scan:' + yms.length + ' trackers, ' + steps.length + ' to update');
   return true;
 }
@@ -1592,12 +1595,13 @@ function postsByKey_(posts) {
  * What the sync remembers, inside ideas_locs.json so no extra file is needed:
  * wait = likely posts per idea that nobody has confirmed or rejected yet, no = posts that were rejected per idea,
  * groups = posts in the order they were first seen per creator, checked = how many of those an idea was compared with.
+ * timeline = the same for the rows of Anya's Progress Timeline, by title.
  */
 function readSync_() { return readSyncOf_(readData_('ideas_locs.json', {})); }
 
 function readSyncOf_(doc) {
   var s = doc._sync || {};
-  return { wait: s.wait || {}, no: s.no || {}, groups: s.groups || {}, checked: s.checked || {} };
+  return { wait: s.wait || {}, no: s.no || {}, groups: s.groups || {}, checked: s.checked || {}, timeline: s.timeline || {} };
 }
 
 function saveSync_(sync) {
@@ -1776,6 +1780,268 @@ function applyMatches_(changes) {
   log.entries = log.entries.slice(0, CONFIG.LOG_KEEP);
   writeData_('log.json', log);
   return res;
+}
+
+/* ---------- Anya's Progress Timeline (her own planning sheet; nothing of it goes to the app or the website) ---------- */
+
+/** The timeline sits outside the two folders: found once by name, then remembered in TIMELINE_SHEET_ID. */
+function timelineSheet_() {
+  var id = props_().getProperty('TIMELINE_SHEET_ID');
+  if (!id) {
+    var it = DriveApp.getFilesByName(CONFIG.TIMELINE_NAME);
+    while (it.hasNext() && !id) { var f = it.next(); if (f.getMimeType() === MimeType.GOOGLE_SHEETS && !f.isTrashed()) id = f.getId(); }
+    if (!id) return null;
+    props_().setProperty('TIMELINE_SHEET_ID', id);
+  }
+  var tabs = SpreadsheetApp.openById(id).getSheets();
+  for (var i = 0; i < tabs.length; i++) {
+    try { if (timelineHeader_(tabs[i])) return tabs[i]; } catch (e) { /* a tab that is only a chart has no cells */ }
+  }
+  throw new Error('no tab with "Working Title", "Status Produksi" and "Link Live Post"');
+}
+
+function timelineHeader_(sh) {
+  var rows = sh.getRange(1, 1, Math.min(10, sh.getLastRow()), sh.getLastColumn()).getDisplayValues();
+  for (var r = 0; r < rows.length; r++) {
+    var idx = {};
+    rows[r].forEach(function (h, i) {
+      var n = norm_(h);
+      var k = /^PUBLISH DATE/.test(n) ? 'planned' : /^CONTENT FORMAT/.test(n) ? 'format' : /WORKING TITLE/.test(n) ? 'title' : /^HOOK/.test(n) ? 'hook'
+        : /^STATUS PRODUKSI/.test(n) ? 'status' : /^LINK LIVE POST/.test(n) ? 'link' : /^TANGGAL TAYANG/.test(n) ? 'actual'
+        : /^CEK JADWAL/.test(n) ? 'check' : /^SARAN TAYANG/.test(n) ? 'suggest' : /^COCOK/.test(n) ? 'answer' : null;
+      if (k && idx[k] === undefined) idx[k] = i;
+    });
+    if (idx.title !== undefined && idx.status !== undefined && idx.link !== undefined) return { row: r + 1, idx: idx };
+  }
+  return null;
+}
+
+/**
+ * Rows with a title. Of rows sharing a title only one waits for a post: the earliest planned one that isn't published
+ * (undated copies further down are left alone).
+ */
+function readTimeline_(sh) {
+  var h = timelineHeader_(sh);
+  var n = sh.getLastRow() - h.row;
+  var rows = [];
+  if (n > 0) sh.getRange(h.row + 1, 1, n, sh.getLastColumn()).getDisplayValues().forEach(function (v, i) {
+    var get = function (k) { return h.idx[k] === undefined ? '' : String(v[h.idx[k]] || '').trim(); };
+    var title = clean_(get('title'));
+    if (!title) return;
+    rows.push({ r: h.row + 1 + i, title: title, key: normTitle_(title), planned: parseDate_(get('planned')), format: get('format'), hook: get('hook'),
+      status: get('status'), link: extractUrls_(get('link'))[0] || '', published: /^published$/i.test(get('status')),
+      actual: get('actual'), check: get('check'), suggest: get('suggest'), answer: get('answer') });
+  });
+  var best = {};
+  rows.forEach(function (x) {
+    if (x.published) { if (x.planned && !(best[x.key] && best[x.key].planned)) best[x.key] = { planned: x.planned, done: true }; return; }
+    var b = best[x.key];
+    if (!b || (x.planned && (b.done || !b.planned || x.planned < b.planned))) best[x.key] = x;
+  });
+  rows.forEach(function (x) { x.active = best[x.key] === x; });
+  return { header: h, rows: rows, first: rows.map(function (x) { return x.planned; }).filter(Boolean).sort()[0] || null };
+}
+
+/** The upload date is part of a TikTok video id. */
+function tiktokDate_(url) {
+  var m = String(url).match(/\/(?:video|photo)\/(\d{15,20})/);
+  return m ? jakartaDateKey_(new Date(Math.floor(Number(m[1]) / 4294967296) * 1000)) : null;
+}
+
+/** Finds the tracker post behind a link, also when the tracker has TikTok's short link and the sheet the long one. */
+function postFinder_(groups, tl) {
+  var byKey = {};
+  groups.forEach(function (g) { g.links.forEach(function (l) { byKey[postKey_(l.url)] = g; }); });
+  var long = tl.long = tl.long || {};
+  return function (url) {
+    var k = postKey_(url);
+    if (byKey[k]) return byKey[k];
+    if (/^tts:/.test(k)) {
+      if (!long[k]) {
+        try {
+          var h = UrlFetchApp.fetch(url, { followRedirects: false, muteHttpExceptions: true }).getHeaders();
+          var to = String(h.Location || h.location || '');
+          if (tiktokDate_(to)) long[k] = to.split('?')[0];
+        } catch (e) { /* tried again at the next update */ }
+      }
+      url = long[k] || url;
+    }
+    var date = tiktokDate_(url);
+    if (!date) return null;
+    var same = groups.filter(function (g) { return g.date === date && g.platforms.indexOf('TT') >= 0; });
+    return same.length === 1 ? same[0] : { gid: k, date: date, text: '', links: [{ platform: 'TT', url: url }] };
+  };
+}
+
+/** Long videos link to YouTube, everything else to Instagram; another platform when that one is missing. */
+function timelineLink_(row, links) {
+  var order = /LONG/i.test(row.format) ? ['YT', 'IG', 'TT'] : ['IG', 'YT', 'TT'];
+  for (var i = 0; i < order.length; i++) {
+    for (var j = 0; j < links.length; j++) if (links[j].platform === order[i]) return links[j].url;
+  }
+  return links[0].url;
+}
+
+function scheduleCheck_(planned, actual, published, today) {
+  if (published) {
+    if (!actual) return 'Tanggal tayang tidak ditemukan';
+    if (!planned) return 'Tanpa tanggal rencana';
+    var d = Math.round((Date.parse(actual) - Date.parse(planned)) / 86400000);
+    return d === 0 ? 'Sesuai jadwal' : d > 0 ? 'Terlambat ' + d + ' hari' : 'Lebih cepat ' + (-d) + ' hari';
+  }
+  return !planned ? '' : planned < today ? 'Belum tayang, lewat jadwal' : 'Belum tayang';
+}
+
+function stepTimeline_(job, start) {
+  try { return syncTimeline_(job, start); } catch (e) {
+    addError_(job, 'Progress Timeline Anya: ' + (e && e.message ? e.message : e));
+    return true;
+  }
+}
+
+/**
+ * Fills "Status Produksi" and "Link Live Post" of rows whose post is known: the idea with the same title is published in
+ * Content Ideas, the row already has the link of a tracker post, or someone answered Ya to a suggestion. Published rows keep
+ * what they have. Every dated or published row gets the real publish date and how it compares with the plan.
+ */
+function syncTimeline_(job, start) {
+  var sh = timelineSheet_();
+  if (!sh) { addNote_(job, '"' + CONFIG.TIMELINE_NAME + '" not found'); return true; }
+  var sync = readSync_();
+  var tl = sync.timeline;
+  ['wait', 'no', 'checked'].forEach(function (k) { tl[k] = tl[k] || {}; });
+  tl.groups = tl.groups || [];
+  var groups = buildContentGroups_(allPosts_(readData_('state.json', { months: {} })).filter(function (p) {
+    return p.creator === 'ANYA' && p.link && p.type !== 'STORY';
+  }));
+  var ideas = {};
+  readData_('ideas.json', { ideas: [] }).ideas.forEach(function (i) {
+    if (i.creator === 'ANYA') (ideas[normTitle_(i.title)] = ideas[normTitle_(i.title)] || []).push(i);
+  });
+  var t = readTimeline_(sh);
+  var asked = suggestTimeline_(job, start, t, tl, groups, ideas);
+  if (asked === null) return false;
+  if (asked) t = readTimeline_(sh); // the question takes a while, and people may have edited meanwhile
+
+  var find = postFinder_(groups, tl);
+  var idx = t.header.idx;
+  var names = { actual: 'Tanggal Tayang', check: 'Cek Jadwal', suggest: 'Saran Tayang', answer: 'Cocok?' };
+  var last = sh.getLastColumn();
+  Object.keys(names).forEach(function (k) {
+    if (idx[k] !== undefined) return;
+    idx[k] = addColumn_(sh, t.header.row, last++, names[k]);
+    try {
+      sh.getRange(t.header.row, idx.link + 1).copyTo(sh.getRange(t.header.row, idx[k] + 1), { formatOnly: true });
+      sh.setColumnWidth(idx[k] + 1, k === 'suggest' ? 340 : k === 'check' ? 190 : 120);
+    } catch (e) { /* looks only */ }
+  });
+  var cell = function (row, k) { return sh.getRange(row.r, idx[k] + 1); };
+  var keysOf = function (links) { return links.map(function (l) { return postKey_(l.url); }); };
+  var today = jakartaDateKey_(new Date());
+  var used = {};
+  t.rows.forEach(function (row) {
+    row.post = row.link ? find(row.link) : null;
+    if (row.post) used[row.post.gid] = true;
+  });
+
+  t.rows.forEach(function (row) {
+    var post = row.post;
+    var published = row.published;
+    var ask = null;
+    if (!published && post) published = true; // someone pasted the link of a tracker post
+    else if (!published && row.active && !row.link) {
+      var no = tl.no[row.key] = tl.no[row.key] || [];
+      var free = function (w) { return !used[w.gid] && !keysOf(w.links).some(function (k) { return no.indexOf(k) >= 0; }); };
+      var wait = tl.wait[row.key] = (tl.wait[row.key] || []).filter(free);
+      (ideas[row.key] || []).forEach(function (i) {
+        if (post || i.status !== 'PUBLISHED' || !i.links.length) return;
+        var g = find(i.links[0].url);
+        if (!g || !free(g)) return;
+        // A post from before the timeline started may be an older take on the same subject: ask first.
+        if (t.first && g.date >= t.first) post = g;
+        else if (!wait.some(function (w) { return w.gid === g.gid; })) wait.unshift(candidate_(g));
+      });
+      if (!post && wait.length) {
+        var shown = extractUrls_(row.suggest).map(postKey_);
+        // An answer counts only next to the suggestion that was put on this row (sorting can tear them apart).
+        if (keysOf(wait[0].links).some(function (k) { return shown.indexOf(k) >= 0; })) {
+          if (/^(ya|iya|y|yes|cocok)$/i.test(row.answer)) post = wait[0];
+          else if (/^(tidak|tdk|t|no|n|bukan)$/i.test(row.answer)) { tl.no[row.key] = no.concat(keysOf(wait[0].links)); wait.shift(); }
+        }
+        if (!post) ask = wait[0] || null;
+      }
+      if (post) { published = true; used[post.gid] = true; delete tl.wait[row.key]; }
+    }
+    if (published && !row.published) {
+      cell(row, 'status').setValue('Published');
+      if (!row.link) cell(row, 'link').setValue(timelineLink_(row, post.links));
+    }
+    var actual = published && post ? post.date : null;
+    if (parseDate_(row.actual) !== actual || (!actual && row.actual)) cell(row, 'actual').setNumberFormat('dd mmm yyyy').setValue(actual || '');
+    var check = scheduleCheck_(row.planned, actual, published, today);
+    if (row.check !== check) cell(row, 'check').setValue(check);
+    var want = ask ? keysOf(ask.links).join() : '';
+    if (extractUrls_(row.suggest).map(postKey_).join() !== want || (!ask && row.suggest)) {
+      cell(row, 'suggest').setValue(ask ? [ask.date + ': ' + ask.desc].concat(ask.links.map(function (l) { return l.url; })).join('\n') : '');
+      cell(row, 'answer').setValue('');
+      if (ask) {
+        try {
+          cell(row, 'suggest').setWrap(true);
+          cell(row, 'answer').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['Ya', 'Tidak'], true).build());
+        } catch (e) { /* the answer can also be typed */ }
+      }
+    } else if (!ask && row.answer) cell(row, 'answer').setValue('');
+  });
+  SpreadsheetApp.flush();
+  var titles = {};
+  t.rows.forEach(function (row) { titles[row.key] = true; });
+  ['wait', 'no', 'checked'].forEach(function (k) { Object.keys(tl[k]).forEach(function (x) { if (!titles[x]) delete tl[k][x]; }); });
+  saveSync_(sync);
+  return true;
+}
+
+function candidate_(g) { return { gid: g.gid, date: g.date, desc: g.text, links: g.links }; }
+
+/**
+ * Asks Gemini about rows that aren't an open idea in Content Ideas (those are confirmed in the app, and follow from there).
+ * true = asked, false = nothing to ask, null = no time left in this run.
+ */
+function suggestTimeline_(job, start, t, tl, groups, ideas) {
+  if (!geminiKey_() || !t.first) return false;
+  var from = new Date(Date.parse(t.first) - 14 * 86400000).toISOString().slice(0, 10);
+  var byId = {};
+  groups.forEach(function (g) {
+    byId[g.gid] = g;
+    if (g.text && g.date >= from && tl.groups.indexOf(g.gid) < 0) tl.groups.push(g.gid);
+  });
+  var rows = t.rows.filter(function (x) {
+    return x.active && !x.link && !(ideas[x.key] || []).some(ideaOpen_) && (tl.checked[x.key] || 0) < tl.groups.length;
+  }).slice(0, CONFIG.SUGGEST_IDEAS);
+  if (!rows.length) return false;
+  var low = Math.min.apply(null, rows.map(function (x) { return tl.checked[x.key] || 0; }));
+  rows = rows.filter(function (x) { return (tl.checked[x.key] || 0) === low; });
+  var to = Math.min(tl.groups.length, low + CONFIG.SUGGEST_POSTS);
+  var part = tl.groups.slice(low, to).map(function (g) { return byId[g]; }).filter(Boolean);
+  if (part.length) {
+    try {
+      var found = gemini_(suggestPrompt_('ANYA', rows.map(function (x) { return { id: 'T' + x.r, title: x.title, angle: x.hook }; }), part), suggestSchema_(), start + CONFIG.HARD_STOP_MS).matches || [];
+      rows.forEach(function (x) {
+        found.forEach(function (m) {
+          if (m.ideaId !== 'T' + x.r) return;
+          (m.postIds || []).slice(0, 3).forEach(function (gid) {
+            var wait = tl.wait[x.key] = tl.wait[x.key] || [];
+            if (part.some(function (g) { return g.gid === gid; }) && !wait.some(function (w) { return w.gid === gid; })) wait.push(candidate_(byId[gid]));
+          });
+        });
+      });
+    } catch (e) {
+      if (e.isBudget) return null;
+      addError_(job, 'Progress Timeline Anya: ' + e.message); // asked again at the next update
+      return true;
+    }
+  }
+  rows.forEach(function (x) { tl.checked[x.key] = to; });
+  return true;
 }
 
 function resolveSheetIdea_(it, byUrl) {
