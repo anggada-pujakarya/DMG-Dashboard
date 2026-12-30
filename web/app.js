@@ -301,6 +301,7 @@ async function poll() {
   if (S.polling) return;
   S.polling = true; render();
   const started = Date.now();
+  let finished = false;
   try {
     while (Date.now() - started < 25 * 60 * 1000) {
       await new Promise(r => setTimeout(r, 10000));
@@ -308,13 +309,23 @@ async function poll() {
       try { st = await api({ action: "status" }); } catch (e) { continue; }
       if (S.index) { S.index.job = st.job; S.index.quota = st.quota || S.index.quota; S.index.lastRun = st.lastRun || S.index.lastRun; }
       render();
-      if (!st.job || !st.job.running) break;
+      if (!st.job || !st.job.running) { finished = true; break; }
     }
   } finally { S.polling = false; }
-  toast(tr("Data sudah diperbarui.", "Data updated."));
+  const incomplete = lastRunIncomplete();
+  toast(!finished ? tr("Pembaruan masih berjalan. Cek lagi nanti.", "The update is still running. Check again later.")
+    : incomplete || tr("Data sudah diperbarui.", "Data updated."), incomplete ? 7000 : undefined);
   await loadIndex();
   if (S.selectedYm) loadMonth(S.selectedYm, true);
   loadIdeas();
+}
+
+/** What to say when the last update didn't finish everything, else null. */
+function lastRunIncomplete() {
+  const s = S.index && S.index.lastRun && S.index.lastRun.status;
+  if (s === "FAILED") return tr("Pembaruan terakhir gagal. Data yang tampil mungkin belum yang terbaru.", "The last update failed. The data shown may not be the latest.");
+  if (s === "PARTIAL") return tr("Pembaruan terakhir belum lengkap. Sebagian data mungkin belum yang terbaru.", "The last update was incomplete. Some data may not be the latest.");
+  return null;
 }
 
 /* ---------------- decisions ---------------- */
@@ -334,19 +345,23 @@ async function saveDecisions() {
   S.saving = true; renderSaveBar();
   try {
     const changes = ids.map(id => ({ id, decision: S.edits[id].decision || "NONE", note: (S.edits[id].note || "").trim() }));
-    const r = await apiPost({ action: "setDecisions", changes });
-    const failed = new Set((r.failed || []).map(f => f.id));
-    // apply locally right away; the reload below confirms it from the engine
-    (S.ideas && S.ideas.ideas || []).forEach(i => {
-      if (!S.edits[i.id] || failed.has(i.id)) return;
-      const e = S.edits[i.id];
-      i.decision = e.decision ? { status: e.decision, note: (e.note || "").trim() || null, at: r.at || null } : null;
-    });
-    ids.forEach(id => { if (!failed.has(id)) delete S.edits[id]; });
-    S.deciding = {};
-    LS.set("edits", S.edits);
-    let msg = tr(`Keputusan terkirim: ${r.updated} ide. Tim PUJAKARYA bisa melihatnya di sheet.`, `Decisions sent: ${r.updated} ideas. The PUJAKARYA team can see them in the sheets.`);
-    if ((r.failed || []).length) msg += tr(` ${r.failed.length} gagal: `, ` ${r.failed.length} failed: `) + r.failed.map(f => (f.title || f.id) + " (" + f.error + ")").join("; ");
+    let updated = 0, failed = [];
+    for (let n = 0; n < changes.length; n += 100) { // the engine takes 100 per call
+      const part = changes.slice(n, n + 100);
+      const r = await apiPost({ action: "setDecisions", changes: part });
+      const bad = new Set((r.failed || []).map(f => f.id));
+      // apply locally right away; the reload below confirms it from the engine
+      part.forEach(c => {
+        if (bad.has(c.id)) return;
+        const i = ideaById(c.id);
+        if (i) i.decision = c.decision === "NONE" ? null : { status: c.decision, note: c.note || null, at: r.at || null };
+        delete S.edits[c.id]; delete S.deciding[c.id];
+      });
+      LS.set("edits", S.edits);
+      updated += r.updated; failed = failed.concat(r.failed || []);
+    }
+    let msg = tr(`Keputusan terkirim: ${updated} ide. Tim PUJAKARYA bisa melihatnya di sheet.`, `Decisions sent: ${updated} ideas. The PUJAKARYA team can see them in the sheets.`);
+    if (failed.length) msg += tr(` ${failed.length} gagal: `, ` ${failed.length} failed: `) + failed.map(f => (f.title || f.id) + " (" + f.error + ")").join("; ");
     toast(msg, 7000);
     loadIdeas();
   } catch (e) { toast(errorText(e), 7000); }
@@ -360,7 +375,7 @@ function tagEdit(p) {
   return e && e.creator === p.creator && e.link === (p.link || null) && e.desc === p.desc ? e : null;
 }
 function setTag(id, status) {
-  const m = S.months[id.slice(0, 6)], p = m && (m.posts || []).find(x => x.id === id);
+  const p = postSources().flatMap(k => (sourceData(k) || {}).posts || []).find(x => x.id === id); // the post as shown, from a yearly or a month file
   if (!p) return;
   if ((status === "PAID") === !!p.paid) delete S.tags[id];
   else S.tags[id] = { id, status, creator: p.creator, platform: p.platform, type: p.type, date: p.date || null, link: p.link || null, desc: p.desc };
@@ -497,7 +512,8 @@ function syncCard() {
     <div class="body-m">${tr("Terakhir diperbarui: ", "Last updated: ")}${esc(idx && idx.lastRun && idx.lastRun.at ? Fmt.dateTime(idx.lastRun.at) : "-")}${idx && idx.lastRun && idx.lastRun.trigger ? " · " + esc(Fmt.trigger(idx.lastRun.trigger)) : ""}</div>
     <div class="body-s c2">${tr("Update otomatis berikutnya: ", "Next automatic update: ")}${esc(Fmt.dateTime(idx && idx.nextAutoRun))}</div></div>`;
   if (running) body += progress() + `<div class="body-s c2">${tr("Sedang memperbarui di server", "Updating on the server")}${idx.job && idx.job.progress ? " · " + tr("langkah ", "step ") + esc(idx.job.progress) : ""}…</div>`;
-  else if (q && q.remaining === 0) body += `<div class="body-s" style="color:var(--rej-fg)">${tr("Kuota manual hari ini habis. Reset pukul 00:00 WIB.", "Today's manual quota is used up. Resets at 00:00 WIB.")}</div>`;
+  else if (lastRunIncomplete()) body += note(lastRunIncomplete(), true);
+  if (!running && q && q.remaining === 0) body += `<div class="body-s" style="color:var(--rej-fg)">${tr("Kuota manual hari ini habis. Reset pukul 00:00 WIB.", "Today's manual quota is used up. Resets at 00:00 WIB.")}</div>`;
   return card(body);
 }
 function keySummary(m) {

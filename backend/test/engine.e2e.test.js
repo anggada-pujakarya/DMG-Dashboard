@@ -755,6 +755,69 @@ test("Progress Timeline: fills Anya's own sheet from published posts, asks in th
   runNow();
 });
 
+test('a passing Sheets error: the step is tried again and the update still finishes', () => {
+  const real = Sheets.Spreadsheets.get;
+  let fails = 1;
+  Sheets.Spreadsheets.get = id => { if (/^idea/.test(id) && fails-- > 0) throw new Error('The service is currently unavailable.'); return real(id); };
+  ctx.scheduledRun();
+  assert.ok(propsMap.JOB && triggers.some(t => t.getHandlerFunction() === 'runJob'), 'waits for another try');
+  ctx.runJob();
+  assert.ok(!propsMap.JOB);
+  assert.strictEqual(lastLog().status, 'SUCCESS');
+  // it stays broken: that step is left out, the rest is done
+  fails = 99;
+  ctx.scheduledRun();
+  for (let i = 0; i < 3; i++) { assert.ok(propsMap.JOB); ctx.runJob(); }
+  Sheets.Spreadsheets.get = real;
+  assert.ok(!propsMap.JOB && lastLog().status === 'PARTIAL' && /^ideas: /.test(lastLog().errors[0]));
+});
+
+test('an update that starts while a save holds the lock runs a moment later', () => {
+  const real = LockService.getScriptLock;
+  LockService.getScriptLock = () => ({ tryLock: () => false, releaseLock: () => {} });
+  ctx.scheduledRun();
+  LockService.getScriptLock = real;
+  assert.ok(propsMap.JOB && triggers.some(t => t.getHandlerFunction() === 'runJob' && t.meta.after === 60000));
+  ctx.runJob();
+  assert.ok(!propsMap.JOB && lastLog().trigger === 'AUTO');
+});
+
+test('Gemini overloaded for hours: the update ends and the numbers are saved', () => {
+  let now = Date.now();
+  const realFetch = UrlFetchApp.fetch;
+  [2, 60].forEach((seconds, n) => {
+    files.trk11.updated = new Date(now + 3600000 * (n + 1));
+    files.trk11.tabs['Campaign Tracker - November 2026'][2][10] = 700000 + n;
+    ctx.clock = () => now;
+    vm.runInContext('Date.realNow = Date.realNow || Date.now; Date.now = clock', ctx);
+    ctx.Utilities.sleep = ms => { now += ms; };
+    UrlFetchApp.fetch = (url, opts) => {
+      if (!/generateContent/.test(url)) return realFetch(url, opts);
+      now += seconds * 1000;
+      return { getResponseCode: () => 503, getContentText: () => 'overloaded' };
+    };
+    ctx.scheduledRun();
+    let runs = 1;
+    while (propsMap.JOB && runs < 20) { now += 60000; ctx.runJob(); runs++; }
+    vm.runInContext('Date.now = Date.realNow', ctx);
+    assert.ok(!propsMap.JOB && runs < 8, seconds + ' s per answer: executions ' + runs);
+    assert.strictEqual(lastLog().status, 'PARTIAL');
+    assert.ok(get({ action: 'month', ym: '202611', code: code() }).posts.some(p => p.views === 700000 + n));
+  });
+  UrlFetchApp.fetch = realFetch; ctx.Utilities.sleep = () => {};
+  runNow();
+  assert.strictEqual(lastLog().status, 'SUCCESS', 'the next update catches up');
+});
+
+test('changes beyond 100 in one save are reported as failed, never dropped', () => {
+  const id = get({ action: 'ideas', code: code() }).ideas[0].id;
+  const many = extra => Array.from({ length: 103 }, (_, i) => ({ id: i < 100 ? id : 'x' + i, ...extra }));
+  [['setDecisions', { decision: 'APPROVED' }], ['setIdeas', { status: 'PENDING' }], ['setMatches', { published: false }], ['setPostTags', { status: 'PAID' }]].forEach(([action, extra]) => {
+    const late = postTo({ action, changes: many(extra) }).failed.filter(f => f.error === 'TOO_MANY');
+    assert.deepStrictEqual(late.map(f => f.id), ['x100', 'x101', 'x102'], action);
+  });
+});
+
 test('no Gemini key: data still served, run marked PARTIAL-free and AI flag off', () => {
   delete propsMap.GEMINI_API_KEY;
   files.trk11.updated = new Date('2026-12-06T11:00:00Z');

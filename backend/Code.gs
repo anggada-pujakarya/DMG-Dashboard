@@ -21,7 +21,7 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.9.1';
+var ENGINE_VERSION = '1.9.2';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -41,6 +41,8 @@ var CONFIG = {
   STALE_JOB_MS: 15 * 60 * 1000, // no progress for this long = dead job
   WATCHDOG_MS: 7 * 60 * 1000,   // resumes the job if an execution is killed
   RUN_LEASE_MS: 6.5 * 60 * 1000, // longer than an execution can live, shorter than the watchdog
+  STEP_RETRIES: 3,              // tries again after a passing error (e.g. Sheets briefly unavailable), a few minutes apart
+  SAVE_MAX: 100,                // changes taken per save; the app and website send bigger saves in parts
   SAVE_WAIT_MS: 60 * 1000,      // how long a save from the app or website waits for the lock (they give up after 90 s)
   IDEA_WINDOW_MONTHS: 3,
   RANK_GAP_PTS: 0.75,           // featured if within ±0.75 ER points of the organic average        // an idea is matched against posts from its month + the next 2
@@ -1277,8 +1279,8 @@ function thinkingConfigFor_(model) {
 
 function BudgetError_(msg) { var e = new Error(msg); e.isBudget = true; return e; }
 
-/** deadlineMs: absolute time by which the call must be done (UrlFetch can take up to ~60 s). */
 /**
+ * deadlineMs: absolute time by which the call must be done (UrlFetch can take up to ~60 s).
  * Waiting for Gemini is most of an update, so the lock is free meanwhile and saves from the app and website get through.
  * Whoever calls this must write what it holds before, and read again after (also when it throws).
  */
@@ -1303,7 +1305,11 @@ function askGemini_(prompt, schema, deadlineMs) {
     var model = models[i];
     var thinking = thinkingConfigFor_(model);
     for (var attempt = 0; attempt < 3; attempt++) {
-      if (deadlineMs && Date.now() + CONFIG.GEMINI_MIN_INTERVAL_MS + 65000 > deadlineMs) throw BudgetError_('time budget');
+      if (deadlineMs && Date.now() + CONFIG.GEMINI_MIN_INTERVAL_MS + 65000 > deadlineMs) {
+        // Only a call that never got a turn may wait for the next execution; otherwise an overloaded Gemini keeps the job going forever.
+        if (lastErr === 'no model') throw BudgetError_('time budget');
+        throw new Error('Gemini failed (' + lastErr + ')');
+      }
       pace_();
       GEMINI_CALLS_++;
       var gen = { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.4 };
@@ -1393,8 +1399,15 @@ function runnerActive_() { return Number(props_().getProperty('RUN_UNTIL') || 0)
 /** Entry point for the job runner (also used by continuation triggers). Returns false when another execution is at it. */
 function runJob() {
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(5000)) return false;
-  if (runnerActive_()) { lock.releaseLock(); return false; }
+  if (!lock.tryLock(5000)) { // a save is being written, or a run is busy: this trigger is used up, so set the next one
+    if (getJob_()) scheduleContinuation_(runnerActive_() ? CONFIG.WATCHDOG_MS : 60 * 1000);
+    return false;
+  }
+  if (runnerActive_()) {
+    if (getJob_()) scheduleContinuation_(CONFIG.WATCHDOG_MS);
+    lock.releaseLock();
+    return false;
+  }
   var start = Date.now();
   props_().setProperty('RUN_UNTIL', String(start + CONFIG.RUN_LEASE_MS));
   RUN_LOCK_ = lock;
@@ -1406,8 +1419,21 @@ function runJob() {
     while (job.stepIndex < job.steps.length) {
       if (Date.now() - start > CONFIG.TIME_BUDGET_MS) { saveJob_(job); scheduleContinuation_(); return true; }
       var step = job.steps[job.stepIndex];
-      var done = runStep_(job, step, start);
-      if (done) job.stepIndex++;
+      var done;
+      try { done = runStep_(job, step, start); } catch (e) {
+        var msg = step + ': ' + (e && e.message ? e.message : e);
+        job.tries = (job.tries || 0) + 1;
+        if (!(e && e.isFinal) && job.tries <= CONFIG.STEP_RETRIES) {
+          addNote_(job, 'retry ' + job.tries + ' ' + msg);
+          saveJob_(job);
+          scheduleContinuation_(job.tries * 60 * 1000);
+          return true;
+        }
+        if (step === 'scan') throw e; // nothing to go on with
+        addError_(job, msg); // leave this step out and do the rest
+        done = true;
+      }
+      if (done) { job.stepIndex++; job.tries = 0; }
       saveJob_(job);
       if (!done) { scheduleContinuation_(); return true; }
       lock.releaseLock(); // a moment for waiting saves
@@ -1431,7 +1457,7 @@ function runStep_(job, step, start) {
   if (step === 'scan') done = stepScan_(job);
   else if (step.indexOf('month:') === 0) done = stepMonth_(job, step.slice(6), start);
   else if (step === 'suggest') done = stepSuggest_(job, start);
-  else if (step === 'timeline') done = stepTimeline_(job, start);
+  else if (step === 'timeline') done = syncTimeline_(job, start);
   else if (step === 'ideas') done = stepIdeas_(job, start);
   else if (step === 'index') done = stepIndex_(job);
   else done = true;
@@ -1517,7 +1543,9 @@ function stepMonth_(job, ym, start) {
     hashes[key] = hash;
     var cached = cache[key];
     if (cached && cached.hash === hash && cached.ai) { aiByKey[key] = cached.ai; continue; }
-    if (!geminiKey_()) { aiMissing = true; if (cached && cached.ai) aiByKey[key] = cached.ai; continue; }
+    var failedKey = ym + key;
+    // failed earlier in this job: go on without it, the next update asks again
+    if (!geminiKey_() || (job.aiFailed || []).indexOf(failedKey) >= 0) { aiMissing = true; if (cached && cached.ai) aiByKey[key] = cached.ai; continue; }
     if (Date.now() - start > CONFIG.TIME_BUDGET_MS) {
       writeData_('ai_' + ym + '.json', cache);
       return false; // continue this month in the next execution (cached parts are reused)
@@ -1530,6 +1558,7 @@ function stepMonth_(job, ym, start) {
     } catch (e) {
       if (e.isBudget) { writeData_('ai_' + ym + '.json', cache); return false; }
       aiMissing = true;
+      job.aiFailed = (job.aiFailed || []).concat([failedKey]);
       addError_(job, ym + ' AI ' + key + ': ' + e.message);
       if (cached && cached.ai) aiByKey[key] = cached.ai; // keep older text rather than nothing
     }
@@ -1770,7 +1799,7 @@ function applyMatches_(changes) {
   var groups = buildContentGroups_(allPosts_(readData_('state.json', { months: {} })).filter(function (p) { return p.link; }));
   var cache = {};
   var res = { ok: true, confirmed: 0, rejected: 0, rows: 0, failed: [] };
-  (changes || []).slice(0, 100).forEach(function (ch) {
+  takeChanges_(changes, res).forEach(function (ch) {
     var idea = byId[ch.id];
     if (!idea) { res.failed.push({ id: ch.id, error: 'IDEA_NOT_FOUND' }); return; }
     var keys = (ch.links || []).map(postKey_);
@@ -1834,7 +1863,9 @@ function timelineSheet_() {
   for (var i = 0; i < tabs.length; i++) {
     try { if (timelineHeader_(tabs[i])) return tabs[i]; } catch (e) { /* a tab that is only a chart has no cells */ }
   }
-  throw new Error('no tab with "Working Title", "Status Produksi" and "Link Live Post"');
+  var err = new Error('Progress Timeline Anya: no tab with "Working Title", "Status Produksi" and "Link Live Post"');
+  err.isFinal = true; // trying again won't help
+  throw err;
 }
 
 function timelineHeader_(sh) {
@@ -1927,13 +1958,6 @@ function scheduleCheck_(planned, actual, published, today) {
     return d === 0 ? 'Sesuai jadwal' : d > 0 ? 'Terlambat ' + d + ' hari' : 'Lebih cepat ' + (-d) + ' hari';
   }
   return !planned ? '' : planned < today ? 'Belum tayang, lewat jadwal' : 'Belum tayang';
-}
-
-function stepTimeline_(job, start) {
-  try { return syncTimeline_(job, start); } catch (e) {
-    addError_(job, 'Progress Timeline Anya: ' + (e && e.message ? e.message : e));
-    return true;
-  }
 }
 
 /**
@@ -2492,6 +2516,12 @@ function writeIdeaToSheet_(cache, loc, title, status, links, creator) {
   return n;
 }
 
+/** The changes one save handles. Any beyond that are reported as failed, so the sender keeps them instead of losing them. */
+function takeChanges_(changes, res) {
+  (changes || []).slice(CONFIG.SAVE_MAX).forEach(function (ch) { res.failed.push({ id: ch.id, error: 'TOO_MANY' }); });
+  return (changes || []).slice(0, CONFIG.SAVE_MAX);
+}
+
 /** changes = [{ id, status: PUBLISHED|ADAPTED|REJECTED|PENDING, link? }] — updates every copy of each idea. */
 function applyIdeaChanges_(changes) {
   var locsById = readData_('ideas_locs.json', {});
@@ -2500,7 +2530,7 @@ function applyIdeaChanges_(changes) {
   doc.ideas.forEach(function (i) { byId[i.id] = i; });
   var cache = {};
   var res = { ok: true, updated: 0, rows: 0, failed: [] };
-  (changes || []).slice(0, 100).forEach(function (ch) {
+  takeChanges_(changes, res).forEach(function (ch) {
     var st = String(ch.status || '').toUpperCase();
     var idea = byId[ch.id];
     var locs = locsById[ch.id] || [];
@@ -2598,7 +2628,7 @@ function applyDecisions_(changes) {
   var at = isoJakarta_(new Date());
   var res = { ok: true, updated: 0, rows: 0, failed: [], at: at };
   var counts = {};
-  (changes || []).slice(0, 100).forEach(function (ch) {
+  takeChanges_(changes, res).forEach(function (ch) {
     var d = String(ch.decision || '').toUpperCase();
     var idea = byId[ch.id];
     var locs = locsById[ch.id] || [];
@@ -2705,7 +2735,7 @@ function applyPostTags_(changes, source) {
   var notes = [];
   var byYm = {};
   function fail(ch, error) { res.failed.push({ id: ch.id, title: clean_(ch.desc).slice(0, 80), error: error }); }
-  (changes || []).slice(0, 100).forEach(function (ch) {
+  takeChanges_(changes, res).forEach(function (ch) {
     var ym = (String(ch.id || '').match(/^(\d{6})-\d+$/) || [])[1];
     ch.status = String(ch.status || '').toUpperCase();
     if (!ym) return fail(ch, 'POST_NOT_FOUND');
