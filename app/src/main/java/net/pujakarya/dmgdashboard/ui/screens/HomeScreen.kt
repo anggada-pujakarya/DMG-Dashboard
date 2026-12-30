@@ -174,7 +174,8 @@ private fun SyncCard(state: UiState, vm: AppViewModel) {
                 tr("Sedang memperbarui di server", "Updating on the server") + (idx?.job?.progress?.let { " · " + tr("langkah ", "step ") + it } ?: "") + "…",
                 style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary,
             )
-        } else if (quota != null && remaining == 0) {
+        } else idx?.lastRun?.incompleteText(lang)?.let { NoteBanner(it, warn = true) }
+        if (!running && quota != null && remaining == 0) {
             Text(tr("Kuota manual hari ini habis. Reset pukul 00:00 WIB.", "Today's manual quota is used up. Resets at 00:00 WIB."), style = MaterialTheme.typography.bodySmall, color = StatusColors.RejectedFg)
         }
     }

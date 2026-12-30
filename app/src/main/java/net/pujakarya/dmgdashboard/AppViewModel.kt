@@ -397,7 +397,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             _state.update { it.copy(polling = false) }
             if (finished) {
-                _state.update { it.copy(message = t("Pembaruan selesai. Data terbaru sudah dimuat.", "Update finished. Latest data loaded."), compareMonths = emptyMap()) }
+                _state.update { it.copy(message = it.index?.lastRun?.incompleteText(it.lang) ?: t("Pembaruan selesai. Data terbaru sudah dimuat.", "Update finished. Latest data loaded."), compareMonths = emptyMap()) }
                 refreshAll()
             }
         }
@@ -571,26 +571,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (st.ideaEdits.isEmpty() || st.savingIdeas) return
         viewModelScope.launch {
             _state.update { it.copy(savingIdeas = true) }
-            try {
-                val body = AppJson.encodeToString(SetIdeasRequest.serializer(), SetIdeasRequest(st.accessCode, changes = st.ideaEdits.values.toList()))
-                val raw = engine.postRaw(st.engineUrl, body)
-                val r = withContext(Dispatchers.Default) { AppJson.decodeFromString(SetIdeasResponse.serializer(), raw) }
-                if (!r.ok) throw EngineException(r.error ?: "ERROR", r.error ?: "ERROR")
-                val failedIds = r.failed.mapNotNull { it.id }.toSet()
-                _state.update {
-                    it.copy(
-                        savingIdeas = false,
-                        ideaEdits = it.ideaEdits.filterKeys { k -> k in failedIds },
-                        message = t("Tersimpan ke sheet: ${r.updated} ide (${r.rows} baris).", "Saved to the sheets: ${r.updated} ideas (${r.rows} rows).") +
-                            if (r.failed.isNotEmpty()) t(" ${r.failed.size} gagal: ", " ${r.failed.size} failed: ") + r.failed.joinToString("; ") { f -> (f.title ?: f.id ?: "?") + " (" + (f.error ?: "") + ")" } else "",
-                    )
+            var updated = 0
+            var rows = 0
+            val failed = mutableListOf<String>()
+            val error = try {
+                st.ideaEdits.values.chunked(100).forEach { part -> // the engine takes 100 per call
+                    val raw = engine.postRaw(st.engineUrl, AppJson.encodeToString(SetIdeasRequest.serializer(), SetIdeasRequest(st.accessCode, changes = part)))
+                    val r = withContext(Dispatchers.Default) { AppJson.decodeFromString(SetIdeasResponse.serializer(), raw) }
+                    if (!r.ok) throw EngineException(r.error ?: "ERROR", r.error ?: "ERROR")
+                    updated += r.updated
+                    rows += r.rows
+                    failed += r.failed.map { f -> (f.title ?: f.id ?: "?") + " (" + (f.error ?: "") + ")" }
+                    val done = part.map { it.id }.toSet() - r.failed.mapNotNull { it.id }.toSet()
+                    _state.update { it.copy(ideaEdits = it.ideaEdits - done) }
                 }
-                loadIdeas()
-                loadMatches()
-                loadLog()
+                null
             } catch (e: Throwable) {
-                _state.update { it.copy(savingIdeas = false, message = errorText(e)) }
+                errorText(e)
             }
+            _state.update {
+                it.copy(
+                    savingIdeas = false,
+                    message = error ?: (t("Tersimpan ke sheet: $updated ide ($rows baris).", "Saved to the sheets: $updated ideas ($rows rows).") +
+                        if (failed.isNotEmpty()) t(" ${failed.size} gagal: ", " ${failed.size} failed: ") + failed.joinToString("; ") else ""),
+                )
+            }
+            if (updated > 0 || error == null) { loadIdeas(); loadMatches(); loadLog() }
         }
     }
 

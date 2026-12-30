@@ -1,5 +1,6 @@
 package net.pujakarya.dmgdashboard.data
 
+import net.pujakarya.dmgdashboard.ui.Lang
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -29,7 +30,14 @@ data class JobInfo(
 )
 
 @Serializable
-data class LastRun(val at: String? = null, val trigger: String? = null, val status: String? = null)
+data class LastRun(val at: String? = null, val trigger: String? = null, val status: String? = null) {
+    /** What to say when this update didn't finish everything, else null. */
+    fun incompleteText(lang: Lang): String? = when (status) {
+        "FAILED" -> if (lang == Lang.EN) "The last update failed. The data shown may not be the latest." else "Pembaruan terakhir gagal. Data yang tampil mungkin belum yang terbaru."
+        "PARTIAL" -> if (lang == Lang.EN) "The last update was incomplete. Some data may not be the latest. Details are in the Update Log." else "Pembaruan terakhir belum lengkap. Sebagian data mungkin belum yang terbaru. Rinciannya ada di Update Log."
+        else -> null
+    }
+}
 
 @Serializable
 data class MonthRef(

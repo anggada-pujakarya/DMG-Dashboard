@@ -47,7 +47,9 @@ const PropertiesService = { getScriptProperties: () => ({
   setProperty: (k, v) => { if (String(v).length > 9000) throw new Error('Property too large: ' + k + ' ' + String(v).length); propsMap[k] = String(v); },
   deleteProperty: k => { delete propsMap[k]; },
 }) };
-const LockService = { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) };
+let lockedBy = null; // one holder at a time, like the real script lock
+const LockService = { getScriptLock: () => { const me = {}; return { tryLock: () => { if (lockedBy && lockedBy !== me) return false; lockedBy = me; return true; }, releaseLock: () => { if (lockedBy === me) lockedBy = null; } }; } };
+let duringGemini = null; // what somebody else does while Gemini is answering
 let triggers = [];
 function builder(fn) {
   const t = { fn };
@@ -71,6 +73,7 @@ function driveFile(f) { return { getId: () => f.id, getName: () => f.name, getMi
 const FOLDERS = { 'Campaign Tracker - DMG Dashboard': 'TRK', 'Content Ideas - DMG Dashboard': 'IDEAS' };
 const DriveApp = {
   createFolder: () => dataFolder,
+  getFilesByName: name => { const list = Object.values(files).filter(f => f.name === name).map(f => ({ ...driveFile(f), isTrashed: () => false })); let i = 0; return { hasNext: () => i < list.length, next: () => list[i++] }; },
   getFoldersByName: name => { const id = FOLDERS[name]; let done = !id; return { hasNext: () => !done, next: () => { done = true; return { getId: () => id }; } }; },
   getFolderById: id => {
     if (id === 'DATA') return dataFolder;
@@ -87,7 +90,9 @@ const Sheets = { Spreadsheets: {
 let geminiCalls = 0;
 let failNextGemini = 0;
 const suggestPrompts = [];
+const shortLinks = {};
 const UrlFetchApp = { fetch: (url, opts) => {
+  if (/tiktok\.com/.test(url)) return { getHeaders: () => ({ Location: shortLinks[url] || '' }) };
   const ok = body => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(body) });
   if (/\/models\?/.test(url)) return ok({ models: [
     { name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] },
@@ -95,6 +100,8 @@ const UrlFetchApp = { fetch: (url, opts) => {
     { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
   ] });
   geminiCalls++;
+  assert.strictEqual(lockedBy, null, 'nobody is locked out while Gemini answers');
+  if (duringGemini) { const f = duringGemini; duringGemini = null; f(JSON.parse(opts.payload).contents[0].parts[0].text); }
   if (failNextGemini > 0) { failNextGemini--; return { getResponseCode: () => 503, getContentText: () => 'overloaded' }; }
   const req = JSON.parse(opts.payload);
   assert.ok(req.generationConfig.responseSchema, 'schema sent');
@@ -139,7 +146,7 @@ function sheetObj(rows) {
     }),
   };
 }
-const SpreadsheetApp = { openById: id => ({ getSheetByName: t => (files[id].tabs[t] ? sheetObj(files[id].tabs[t]) : null) }), flush: () => {} };
+const SpreadsheetApp = { openById: id => ({ getSheets: () => Object.values(files[id].tabs).map(sheetObj), getSheetByName: t => (files[id].tabs[t] ? sheetObj(files[id].tabs[t]) : null) }), flush: () => {} };
 const ContentService = { createTextOutput: s => ({ content: s, setMimeType() { return this; } }), MimeType: { JSON: 'json' } };
 const logs = [];
 const ctx = {
@@ -620,6 +627,195 @@ test('matches: Gemini out of quota keeps the run going and tries again next time
   assert.strictEqual(tab[0].length, 4, 'no column added');
   delete files.ideaMar; delete files.ideaFeb; delete files.trkFeb;
   runNow();
+});
+
+test('saving while the engine is comparing: goes through, and the update neither loses nor repeats it', () => {
+  const tab = addIdeas('ideaBusy', 'Content Ideas January 2027 - Anya Malaika Gallery', 'Anya - Content Ideas', [['No.', 'Title / Working Title', 'Status', 'Post Link'],
+    ['1', 'Anya art 5 busy one', 'Proposed', ''], ['2', 'Anya art 6 busy two', 'Proposed', ''], ['3', 'Anya art 7 busy three', 'Proposed', '']]);
+  runNow();
+  const m = t => matches().find(x => x.title === t);
+  const [one, two] = [m('Anya art 5 busy one'), m('Anya art 6 busy two')];
+  addIdeas('ideaBusy2', 'Content Ideas February 2027 - Anya Malaika Gallery', 'Anya - Content Ideas', [['No.', 'Title / Working Title', 'Status'], ['1', 'Anya art 8 newcomer', 'Proposed']]);
+  let seen = null;
+  duringGemini = () => {
+    assert.strictEqual(ctx.runJob(), false, 'no second update next to the first');
+    seen = postTo({ action: 'setMatches', changes: [{ id: one.id, published: true, links: [one.posts[0].links[0].url] }, { id: two.id, published: false, links: two.posts.flatMap(p => p.links.map(l => l.url)) }] });
+  };
+  runNow();
+  assert.deepStrictEqual([seen.confirmed, seen.rejected], [1, 1]);
+  assert.strictEqual(tab[1][2], 'Completed / Validated');
+  assert.strictEqual(ideaBy('Anya art 5 busy one').status, 'PUBLISHED');
+  assert.ok(!m('Anya art 5 busy one') && !m('Anya art 6 busy two'), 'answers kept');
+  assert.ok(m('Anya art 7 busy three') && m('Anya art 8 newcomer'), 'and so is what the engine found');
+  assert.ok(!propsMap.JOB && !propsMap.RUN_UNTIL && lockedBy === null);
+
+  // tags saved while Gemini writes about that month
+  const post = get({ action: 'month', ym: '202611', code: code() }).posts.find(p => p.link === 'https://youtu.be/d6');
+  files.trk11.tabs['Campaign Tracker - November 2026'].find(x => x[5] === 'https://youtu.be/d7')[11] = 999;
+  files.trk11.updated = new Date('2026-12-22T00:00:00Z');
+  duringGemini = () => { assert.strictEqual(postTo({ action: 'setPostTags', changes: [{ ...post, status: 'PAID' }] }).updated, 1); };
+  runNow();
+  assert.ok(propsMap.JOB, 'reads that month again in the next execution');
+  ctx.runJob();
+  assert.ok(!propsMap.JOB);
+  const after = get({ action: 'month', ym: '202611', code: code() });
+  assert.strictEqual(after.posts.find(p => p.id === post.id).paid, true);
+  assert.strictEqual(after.posts.find(p => p.link === 'https://youtu.be/d7').likes, 999);
+  postTo({ action: 'setPostTags', changes: [{ ...post, status: 'ORGANIC' }] });
+
+  // an execution that was killed: the watchdog takes over once its time is up
+  propsMap.JOB = JSON.stringify({ id: '1', trigger: 'MANUAL', startedAtMs: Date.now(), steps: ['scan'], stepIndex: 0, notes: [], errors: [], aiCalls: 0, stats: {} });
+  propsMap.RUN_UNTIL = String(Date.now() + 1000);
+  ctx.resumeNow();
+  assert.ok(propsMap.JOB && /sedang berjalan/.test(logs[logs.length - 1]));
+  propsMap.RUN_UNTIL = String(Date.now() - 1);
+  ctx.runJob();
+  assert.ok(!propsMap.JOB);
+
+  // new script saved in the middle of a first run: goes on where that run was
+  const doc = JSON.parse(dataFiles['ideas_locs.json'].content);
+  doc._sync.checked[ideaBy('Anya art 7 busy three').id] = 0;
+  dataFiles['ideas_locs.json'].content = JSON.stringify(doc);
+  propsMap.JOB = JSON.stringify({ id: '2', trigger: 'MANUAL', startedAtMs: Date.now(), steps: ['scan', 'index', 'ideas', 'index', 'suggest', 'timeline'], stepIndex: 4, notes: [], errors: [], aiCalls: 3, stats: {} });
+  suggestPrompts.length = 0;
+  ctx.runJob();
+  assert.ok(!propsMap.JOB);
+  assert.deepStrictEqual([...new Set(suggestPrompts.flatMap(p => p.ideas.map(i => i.title)))], ['Anya art 7 busy three']);
+  delete files.ideaBusy; delete files.ideaBusy2;
+  runNow();
+});
+
+test("Progress Timeline: fills Anya's own sheet from published posts, asks in the sheet, checks the dates", () => {
+  const ttId = iso => String(BigInt(Date.parse(iso) / 1000) << 32n);
+  const head = ['Week', 'Publish Date', 'Day & Time', 'Content Format', 'Working Title / Topik Konten', 'Hook & Catatan Eksekusi', 'Setor Done?', 'Status Produksi', 'Link Live Post', 'Calendar Event ID'];
+  const row = (date, fmt, title, status, link) => ['W', date, '', fmt, title, 'hook', 'FALSE', status, link || '', 'cal'];
+  const tab = [['', 'Total'], [], [], head,
+    row('01 Dec 2026', 'Short Video', 'Old one', 'Published', 'https://www.instagram.com/p/a2/?x=1'),       // tracker: 2 Dec (and 2 Nov, 2 Sep share the link)
+    row('05 Dec 2026', 'Short Video', 'Long TikTok link', 'Published', 'https://www.tiktok.com/@x/video/' + ttId('2026-12-05T10:00:00Z')),
+    row('07 Dec 2026', 'Long Video YT', 'Short TikTok link', 'Published', 'https://vt.tiktok.com/zz/'),
+    row('08 Dec 2026', 'Short Video', 'Also in ideas', 'Ideation'),
+    row('09 Dec 2026', 'Short Video', 'Anya art 9 only here', 'Approved'),
+    row('31 Dec 2099', 'Long Video YT', 'Anya art 12 far away', 'Ideation'),
+    row('', 'Short Video', 'Anya art 9 only here', 'Ideation'),
+    row('', '', '', ''),
+    row('', 'Short Video', 'Pasted by hand', 'In Progress', 'https://youtube.com/shorts/tl14'),
+  ];
+  shortLinks['https://vt.tiktok.com/zz/'] = 'https://www.tiktok.com/@x/video/' + ttId('2026-12-06T20:00:00Z') + '?a=1'; // 7 Dec in Jakarta
+  files.timeline = { id: 'timeline', name: 'Progress Timeline - Anya MalaikaGallery', parent: 'ELSEWHERE', mime: SHEET_MIME, updated: new Date(), created: new Date(), tabs: { Chart: [['x']], 'Weekly Schedule & Setor': tab } };
+  const dec = (d, desc, id) => [r(`${d} Dec 2026`, 'Instagram Anya', 'SHORT VIDEO', `https://www.instagram.com/reel/${id}/`, desc, 'ORGANIC', 100, 5, 1, 1, 1), r(`${d} Dec 2026`, 'YouTube Anya', 'SHORT VIDEO', `https://youtube.com/shorts/${id}`, desc, 'ORGANIC', 100, 5, 1, '-', '-')];
+  const keep = files.trk12.tabs;
+  files.trk12.tabs = { 'Campaign Tracker - Desember 2026': [['x'], H18, ...dec(2, 'Old', 'a2'), ...dec(8, 'Idea post', 'tl8'), ...dec(11, 'Anya art 9', 'tl9'), ...dec(13, 'Anya art 9', 'tl13'), ...dec(14, 'Pasted', 'tl14'), ...dec(12, 'Anya art 12', 'tl12')] };
+  files.trk12.updated = new Date('2026-12-20T00:00:00Z');
+  addIdeas('ideaTl', 'Content Ideas December 2026 - Anya Malaika Gallery', 'Anya - Content Ideas', [['No.', 'Title / Working Title', 'Status', 'Post Link'], ['1', 'Also in ideas', 'Proposed', ''], ['2', 'Anya art 2 open idea', 'Proposed', '']]);
+  const C = { status: 7, link: 8, actual: 10, check: 11, suggest: 12, answer: 13 };
+  const before = JSON.stringify([get({ action: 'index', code: code() }).folders]);
+  suggestPrompts.length = 0;
+  runNow();
+  assert.strictEqual(lastLog().status, 'SUCCESS', JSON.stringify(lastLog().errors));
+  assert.deepStrictEqual(tab[3].slice(9), ['Calendar Event ID', 'Tanggal Tayang', 'Cek Jadwal', 'Saran Tayang', 'Cocok?']);
+  assert.deepStrictEqual([tab[4][C.actual], tab[4][C.check]], ['2026-12-02', 'Terlambat 1 hari']);
+  assert.strictEqual(tab[5][C.check], 'Sesuai jadwal');
+  assert.strictEqual(tab[6][C.check], 'Sesuai jadwal', 'short TikTok link opened, Jakarta date');
+  assert.strictEqual(tab[4][C.link], 'https://www.instagram.com/p/a2/?x=1', 'published rows keep their link');
+  assert.deepStrictEqual([tab[7][C.status], tab[7][C.suggest] || ''], ['Ideation', ''], 'an open idea is confirmed in the app, not here');
+  assert.strictEqual(tab[8][C.status], 'Approved', 'nothing filled in before the answer');
+  assert.ok(tab[8][C.suggest].includes('/reel/tl9/') && tab[8][C.suggest].startsWith('2026-12-11'));
+  assert.ok(['Belum tayang', 'Belum tayang, lewat jadwal'].includes(tab[8][C.check]));
+  assert.strictEqual(tab[9][C.check], 'Belum tayang');
+  assert.ok(!tab[10][C.suggest] && !tab[10][C.check], 'undated copy left alone');
+  assert.deepStrictEqual([tab[12][C.status], tab[12][C.actual], tab[12][C.check]], ['Published', '2026-12-14', 'Tanpa tanggal rencana']);
+  assert.strictEqual(suggestPrompts.filter(p => p.ideas.some(i => i.title === 'Also in ideas' && /^T/.test(i.ideaId))).length, 0);
+  assert.strictEqual(JSON.stringify([get({ action: 'index', code: code() }).folders]), before);
+  assert.ok(!JSON.stringify([get({ action: 'ideas', code: code() }), get({ action: 'matches', code: code() }), lastLog()]).includes('only here'), 'nothing reaches the app or the website');
+
+  // Tidak: the next best post is offered; an answer next to a suggestion of another row does nothing
+  tab[8][C.answer] = 'Tidak';
+  [tab[9][C.suggest], tab[9][C.answer]] = [tab[8][C.suggest], 'Ya'];
+  postTo({ action: 'setIdeas', changes: [{ id: ideaBy('Also in ideas').id, status: 'PUBLISHED', link: 'https://youtube.com/shorts/tl8' }] });
+  runNow();
+  assert.ok(tab[8][C.suggest].includes('/reel/tl13/') && tab[8][C.answer] === '' && tab[8][C.status] === 'Approved');
+  assert.ok(tab[9][C.status] === 'Ideation' && tab[9][C.suggest].includes('tl12') && tab[9][C.answer] === '');
+  assert.deepStrictEqual([tab[7][C.status], tab[7][C.link], tab[7][C.check]], ['Published', 'https://www.instagram.com/reel/tl8/', 'Sesuai jadwal'], 'follows the idea');
+  // Ya: status, link of the right platform, date
+  tab[8][C.answer] = 'Ya'; tab[9][C.answer] = 'ya';
+  runNow();
+  assert.deepStrictEqual([tab[8][C.status], tab[8][C.link], tab[8][C.actual], tab[8][C.check], tab[8][C.suggest], tab[8][C.answer]], ['Published', 'https://www.instagram.com/reel/tl13/', '2026-12-13', 'Terlambat 4 hari', '', '']);
+  assert.strictEqual(tab[9][C.link], 'https://youtube.com/shorts/tl12', 'long video: YouTube');
+  assert.strictEqual(tab[10][C.status], 'Ideation');
+  assert.ok(tab.every((x, i) => i < 4 || (x[9] === 'cal' && x[6] === 'FALSE')), 'other columns untouched');
+  // nothing changed: nothing asked, nothing rewritten; a broken sheet is reported and doesn't stop the update
+  const same = JSON.stringify(tab); suggestPrompts.length = 0;
+  runNow();
+  assert.strictEqual(JSON.stringify(tab), same);
+  assert.strictEqual(suggestPrompts.length, 0);
+  tab[3][8] = 'Renamed';
+  runNow();
+  assert.ok(lastLog().status === 'PARTIAL' && /Progress Timeline/.test(lastLog().errors[0]));
+  delete files.timeline; delete files.ideaTl; delete propsMap.TIMELINE_SHEET_ID; files.trk12.tabs = keep; files.trk12.updated = new Date('2026-12-21T00:00:00Z');
+  runNow();
+});
+
+test('a passing Sheets error: the step is tried again and the update still finishes', () => {
+  const real = Sheets.Spreadsheets.get;
+  let fails = 1;
+  Sheets.Spreadsheets.get = id => { if (/^idea/.test(id) && fails-- > 0) throw new Error('The service is currently unavailable.'); return real(id); };
+  ctx.scheduledRun();
+  assert.ok(propsMap.JOB && triggers.some(t => t.getHandlerFunction() === 'runJob'), 'waits for another try');
+  ctx.runJob();
+  assert.ok(!propsMap.JOB);
+  assert.strictEqual(lastLog().status, 'SUCCESS');
+  // it stays broken: that step is left out, the rest is done
+  fails = 99;
+  ctx.scheduledRun();
+  for (let i = 0; i < 3; i++) { assert.ok(propsMap.JOB); ctx.runJob(); }
+  Sheets.Spreadsheets.get = real;
+  assert.ok(!propsMap.JOB && lastLog().status === 'PARTIAL' && /^ideas: /.test(lastLog().errors[0]));
+});
+
+test('an update that starts while a save holds the lock runs a moment later', () => {
+  const real = LockService.getScriptLock;
+  LockService.getScriptLock = () => ({ tryLock: () => false, releaseLock: () => {} });
+  ctx.scheduledRun();
+  LockService.getScriptLock = real;
+  assert.ok(propsMap.JOB && triggers.some(t => t.getHandlerFunction() === 'runJob' && t.meta.after === 60000));
+  ctx.runJob();
+  assert.ok(!propsMap.JOB && lastLog().trigger === 'AUTO');
+});
+
+test('Gemini overloaded for hours: the update ends and the numbers are saved', () => {
+  let now = Date.now();
+  const realFetch = UrlFetchApp.fetch;
+  [2, 60].forEach((seconds, n) => {
+    files.trk11.updated = new Date(now + 3600000 * (n + 1));
+    files.trk11.tabs['Campaign Tracker - November 2026'][2][10] = 700000 + n;
+    ctx.clock = () => now;
+    vm.runInContext('Date.realNow = Date.realNow || Date.now; Date.now = clock', ctx);
+    ctx.Utilities.sleep = ms => { now += ms; };
+    UrlFetchApp.fetch = (url, opts) => {
+      if (!/generateContent/.test(url)) return realFetch(url, opts);
+      now += seconds * 1000;
+      return { getResponseCode: () => 503, getContentText: () => 'overloaded' };
+    };
+    ctx.scheduledRun();
+    let runs = 1;
+    while (propsMap.JOB && runs < 20) { now += 60000; ctx.runJob(); runs++; }
+    vm.runInContext('Date.now = Date.realNow', ctx);
+    assert.ok(!propsMap.JOB && runs < 8, seconds + ' s per answer: executions ' + runs);
+    assert.strictEqual(lastLog().status, 'PARTIAL');
+    assert.ok(get({ action: 'month', ym: '202611', code: code() }).posts.some(p => p.views === 700000 + n));
+  });
+  UrlFetchApp.fetch = realFetch; ctx.Utilities.sleep = () => {};
+  runNow();
+  assert.strictEqual(lastLog().status, 'SUCCESS', 'the next update catches up');
+});
+
+test('changes beyond 100 in one save are reported as failed, never dropped', () => {
+  const id = get({ action: 'ideas', code: code() }).ideas[0].id;
+  const many = extra => Array.from({ length: 103 }, (_, i) => ({ id: i < 100 ? id : 'x' + i, ...extra }));
+  [['setDecisions', { decision: 'APPROVED' }], ['setIdeas', { status: 'PENDING' }], ['setMatches', { published: false }], ['setPostTags', { status: 'PAID' }]].forEach(([action, extra]) => {
+    const late = postTo({ action, changes: many(extra) }).failed.filter(f => f.error === 'TOO_MANY');
+    assert.deepStrictEqual(late.map(f => f.id), ['x100', 'x101', 'x102'], action);
+  });
 });
 
 test('no Gemini key: data still served, run marked PARTIAL-free and AI flag off', () => {
