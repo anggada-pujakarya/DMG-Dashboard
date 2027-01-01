@@ -112,7 +112,7 @@ private fun VersusBlock(month: MonthData, prev: MonthData, key: String) {
                 tr("Views per konten", "Views per post") to (a.viewsPerPost to b.viewsPerPost),
                 tr("Engagement per hari", "Engagement per day") to (a.engagementPerDay to b.engagementPerDay),
             ).forEach { (label, v) -> VersusRow(label, Fmt.compact(v.first, lang), Fmt.compact(v.second, lang), changePct(v.first, v.second)) }
-            VersusRow(tr("Rata-rata ER", "Average ER"), Fmt.pct(a.avgEr, lang), Fmt.pct(b.avgEr, lang), changePts(a.avgEr, b.avgEr, lang))
+            VersusRow(tr("ER organik", "Organic ER"), Fmt.pct(a.er, lang), Fmt.pct(b.er, lang), changePts(a.er, b.er, lang))
         }
     }
 }

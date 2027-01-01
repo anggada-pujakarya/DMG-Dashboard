@@ -153,7 +153,7 @@ private fun CreatorSummaryCard(month: MonthData, c: CreatorBlock, pal: CreatorPa
             ),
             valueColor = pal.onContainer,
         )
-        ErRow(m.avgEr, m.organic?.avgEr, m.paidBoost?.avgEr, m.paidBoost?.contents ?: 0, pal.onContainer, onPaid)
+        ErRow(m.organic?.overallEr, m.paidBoost?.overallEr, m.overallEr, m.paidBoost?.contents ?: 0, pal.onContainer, onPaid)
         if (m.pending > 0) NoteBanner(tr("${m.pending} konten belum diisi metriknya; ditampilkan sebagai \"-\" dan belum ikut dihitung.", "${m.pending} posts have no metrics yet; shown as \"-\" and not counted yet."))
     }
 }
@@ -168,7 +168,7 @@ private fun OrganicPaidCard(c: CreatorBlock) {
             OrganicPaidTable(pm.metrics, compact = true)
         }
         Text(
-            tr("Rata-rata ER = rata-rata ER tiap konten. ER keseluruhan = total engagement ÷ total views.", "Average ER = mean of each post's ER. Overall ER = total engagement ÷ total views."),
+            tr("ER = total engagement ÷ total views, hanya dari konten yang punya views.", "ER = total engagement ÷ total views, counting only posts with views."),
             style = MaterialTheme.typography.bodySmall, color = Neutral.TextMuted,
         )
     }
@@ -250,7 +250,7 @@ private fun MetricTable(cols: List<Pair<String, Metrics>>, total: Metrics) {
         "Share & Repost" to { m -> Fmt.compact(m.shares, lang) },
         "Saves" to { m -> Fmt.compact(m.saves, lang) },
         "Engagement" to { m -> Fmt.compact(m.engagements, lang) },
-        tr("Rata-rata ER", "Avg ER") to { m -> Fmt.pct(m.avgEr, lang) },
+        tr("ER organik", "Organic ER") to { m -> Fmt.pct(m.organic?.overallEr, lang) },
     )
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, Neutral.Border, RoundedCornerShape(12.dp))) {
         Row(Modifier.fillMaxWidth().background(Neutral.Track).padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -284,8 +284,8 @@ private fun RankingsCard(month: MonthData, c: CreatorBlock, pal: CreatorPalette)
         )
         NoteBanner(
             tr(
-                "Hanya konten Organik. Konten bertanda Paid Boost tidak pernah ditampilkan di sini. Konten masuk jika ER-nya dalam rentang ±0,75 poin dari rata-rata ER organik platform.",
-                "Organic posts only. Posts tagged Paid Boost are never featured here. A post qualifies when its ER is within ±0.75 points of the platform's organic average ER.",
+                "Hanya konten Organik. Konten bertanda Paid Boost tidak pernah ditampilkan di sini. Konten masuk jika ER-nya dalam rentang ±0,75 poin dari rata-rata ER per konten organik di platform itu.",
+                "Organic posts only. Posts tagged Paid Boost are never featured here. A post qualifies when its ER is within ±0.75 points of the platform's average ER per organic post.",
             ),
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -304,7 +304,7 @@ private fun RankingsCard(month: MonthData, c: CreatorBlock, pal: CreatorPalette)
             return@SectionCard
         }
         Text(
-            tr("Rata-rata ER organik ${Fmt.platform(platform)}: ", "${Fmt.platform(platform)} organic average ER: ") + Fmt.pct(r.avgEr, lang) +
+            tr("Rata-rata ER per konten organik ${Fmt.platform(platform)}: ", "${Fmt.platform(platform)} average ER per organic post: ") + Fmt.pct(r.avgEr, lang) +
                 tr(" · dari ${r.poolSize} konten organik terukur", " · from ${r.poolSize} measured organic posts"),
             style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary,
         )
@@ -351,7 +351,7 @@ private fun PostInsightCard(p: Post, ins: Insight?, rank: Int, top: Boolean, avg
         }
         if (p.er != null && avgEr != null) {
             Text(
-                "ER ${Fmt.pct(p.er, lang)} · ${Fmt.signedPts(p.er - avgEr, lang)} " + tr("poin vs rata-rata", "pts vs average") + " ${Fmt.pct(avgEr, lang)}",
+                "ER ${Fmt.pct(p.er, lang)} · ${Fmt.signedPts(p.er - avgEr, lang)} " + tr("poin vs rata-rata per konten", "pts vs the average per post") + " ${Fmt.pct(avgEr, lang)}",
                 style = Numeric.merge(MaterialTheme.typography.labelMedium), color = rfg,
             )
         }

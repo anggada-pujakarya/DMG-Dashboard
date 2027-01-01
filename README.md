@@ -46,7 +46,8 @@ Android app (this repo)  →  caches the latest data, works offline, self-update
   A row gets `Status Produksi` = Published and `Link Live Post` when the idea with the same title is published in Content Ideas, or after someone answers **Ya** next to a suggested post
   (columns **Saran Tayang** / **Cocok?**, added after the last column; **Tidak** drops the suggestion). Titles that are open ideas in Content Ideas are confirmed in the app instead.
   **Tanggal Tayang** and **Cek Jadwal** compare the real publish date with the plan. Rows already Published keep their status and link. Nothing from this sheet goes to the app or the website.
-- **Organic vs Paid Boost**: posts with `METRIC STATUS` = `PAID BOOST` are counted separately everywhere (views, engagement, average ER, overall ER), next to the holistic total.
+- **Organic vs Paid Boost**: posts with `METRIC STATUS` = `PAID BOOST` are counted separately everywhere (views, engagement, ER), next to the holistic total.
+- **ER** = total engagement ÷ total views, the same formula as the trackers' Executive Recap. The average ER per post is only the yardstick for the top and underperforming posts.
 - The **Ideation Pool** is skipped on purpose, because it duplicates the Campaign Trackers.
 
 ### Sheet conventions the engine relies on

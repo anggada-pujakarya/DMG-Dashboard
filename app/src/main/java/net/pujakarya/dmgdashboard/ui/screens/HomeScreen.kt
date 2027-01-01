@@ -237,11 +237,11 @@ private fun KeySummaryCard(month: MonthData, onPaid: () -> Unit) {
         val paid = t.paidBoost
         if (org != null && paid != null && paid.contents > 0) {
             Text(
-                tr("Organik: ", "Organic: ") + "${Fmt.compact(org.views, lang)} views · ER ${Fmt.pct(org.avgEr, lang)}",
+                tr("Organik: ", "Organic: ") + "${Fmt.compact(org.views, lang)} views · ER ${Fmt.pct(org.overallEr, lang)}",
                 style = MaterialTheme.typography.bodySmall, color = Neutral.TextSecondary,
             )
             Text(
-                "Paid Boost: ${Fmt.compact(paid.views, lang)} views · ER ${Fmt.pct(paid.avgEr, lang)} ›",
+                "Paid Boost: ${Fmt.compact(paid.views, lang)} views · ER ${Fmt.pct(paid.overallEr, lang)} ›",
                 style = MaterialTheme.typography.labelMedium, color = ErPaidColor,
                 modifier = Modifier.tapArea(onClick = onPaid),
             )
@@ -298,7 +298,7 @@ private fun CreatorCard(month: MonthData, key: String, onPaid: () -> Unit, onCli
             ),
             valueColor = pal.onContainer,
         )
-        ErRow(m.avgEr, m.organic?.avgEr, m.paidBoost?.avgEr, m.paidBoost?.contents ?: 0, pal.onContainer, onPaid)
+        ErRow(m.organic?.overallEr, m.paidBoost?.overallEr, m.overallEr, m.paidBoost?.contents ?: 0, pal.onContainer, onPaid)
         Text(tr("Organik vs Paid Boost", "Organic vs Paid Boost"), style = MaterialTheme.typography.labelLarge, color = pal.onContainer)
         OrganicPaidTable(m, compact = true)
         val views = Platforms.own.map { p -> p to (c.metrics.byPlatform.firstOrNull { it.platform == p }?.metrics?.views ?: 0.0) }

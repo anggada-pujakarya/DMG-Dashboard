@@ -522,7 +522,7 @@ function keySummary(m) {
   h += `<p class="body-l" style="margin:0">${esc(bi(m.summary) || tr("Ringkasan AI belum tersedia untuk bulan ini. Angka di bawah tetap dihitung langsung dari Campaign Tracker.", "The AI summary isn't available for this month yet. The numbers below are still calculated directly from the Campaign Tracker."))}</p>`;
   h += `<div class="kpis four">${kpi("Total views", Fmt.compact(t.views))}${kpi("Total engagement", Fmt.compact(t.engagements), tr("likes+komentar+share+saves", "likes+comments+shares+saves"))}${kpi(tr("Konten tayang", "Published content"), Fmt.num(t.contents || 0), tr("di luar Story", "excluding Stories"))}${kpi("Story", Fmt.num(t.stories || 0), tr("jumlah saja", "count only"))}</div>`;
   const org = t.organic, paid = t.paidBoost;
-  if (org && paid && paid.contents > 0) h += `<div class="body-s c2">${tr("Organik: ", "Organic: ")}${esc(Fmt.compact(org.views))} views · ER ${esc(Fmt.pct(org.avgEr))} &nbsp;|&nbsp; <button class="inlinebtn" data-act="paid" data-v="ALL">Paid Boost: ${esc(Fmt.compact(paid.views))} views · ER ${esc(Fmt.pct(paid.avgEr))} ›</button></div>`;
+  if (org && paid && paid.contents > 0) h += `<div class="body-s c2">${tr("Organik: ", "Organic: ")}${esc(Fmt.compact(org.views))} views · ER ${esc(Fmt.pct(org.overallEr))} &nbsp;|&nbsp; <button class="inlinebtn" data-act="paid" data-v="ALL">Paid Boost: ${esc(Fmt.compact(paid.views))} views · ER ${esc(Fmt.pct(paid.overallEr))} ›</button></div>`;
   if (t.pending > 0) h += note(tr(`${t.pending} konten belum diisi metriknya oleh tim. Angka akan bertambah setelah tracker diperbarui (setiap Jumat sebelum 17:00 WIB).`, `${t.pending} posts don't have metrics yet. Numbers will grow once the tracker is updated (every Friday before 17:00 WIB).`));
   return card(h);
 }
@@ -534,14 +534,14 @@ function erRow(m, color, key) {
     const inner = `<span class="label-m c2">${esc(label)}</span><span class="v" style="color:${c}">${esc(value)}</span>${hint ? `<span class="body-s ${open ? "more" : "cm"}">${esc(hint)}</span>` : ""}`;
     return open ? `<button class="ercell open" data-act="paid" data-v="${esc(open)}" title="${tr("Lihat konten Paid Boost", "See the Paid Boost posts")}">${inner}</button>` : `<div class="ercell">${inner}</div>`;
   };
-  return `<div class="er3">${cell(tr("Rata-rata ER", "Average ER"), Fmt.pct(m.avgEr), color || "var(--text)", tr("organik + paid", "organic + paid"))}${cell(tr("ER Organik", "Organic avg ER"), Fmt.pct(m.organic && m.organic.avgEr), "var(--er-org)")}${cell(tr("ER Paid Boost", "Paid Boost avg ER"), paidN > 0 ? Fmt.pct(m.paidBoost.avgEr) : "-", "var(--er-paid)", paidN + tr(" konten paid", " paid posts") + (paidN > 0 && key ? " ›" : ""), paidN > 0 && key)}</div>`;
+  return `<div class="er3">${cell(tr("ER Organik", "Organic ER"), Fmt.pct(m.organic && m.organic.overallEr), "var(--er-org)", tr("tanpa paid", "without paid"))}${cell(tr("ER Paid Boost", "Paid Boost ER"), paidN > 0 ? Fmt.pct(m.paidBoost.overallEr) : "-", "var(--er-paid)", paidN + tr(" konten paid", " paid posts") + (paidN > 0 && key ? " ›" : ""), paidN > 0 && key)}${cell(tr("ER Total", "Total ER"), Fmt.pct(m.overallEr), color || "var(--text)", tr("organik + paid", "organic + paid"))}</div>`;
 }
 function organicPaidTable(m, compact) {
   const org = m.organic || {}, paid = m.paidBoost || {};
   const cols = [org, paid, m];
   const rows = [[tr("Konten", "Posts"), x => String(x.contents || 0)], ["Views", x => Fmt.compact(x.views)], ["Engagement", x => Fmt.compact(x.engagements)]];
   if (!compact) rows.push(["Likes", x => Fmt.compact(x.likes)], [tr("Komentar", "Comments"), x => Fmt.compact(x.comments)], ["Share & Repost", x => Fmt.compact(x.shares)], ["Saves", x => Fmt.compact(x.saves)]);
-  rows.push([tr("Rata-rata ER", "Average ER"), x => Fmt.pct(x.avgEr)], [tr("ER keseluruhan", "Overall ER"), x => Fmt.pct(x.overallEr)]);
+  rows.push(["ER", x => Fmt.pct(x.overallEr)]);
   let h = table("1.25fr 1fr 1fr 1fr", [tr("Organik", "Organic"), "Paid Boost", "Total"], rows.map(([l, f]) => [l, ...cols.map(f)]), { boldLast: true, headColors: ["var(--org-fg)", "var(--paid-fg)", "var(--text)"] });
   if (!(paid.contents > 0)) h += `<div class="body-s cm">${tr("Tidak ada konten Paid Boost bulan ini.", "No Paid Boost posts this month.")}</div>`;
   return h;
@@ -600,7 +600,7 @@ function paceOf(m, key) {
   const c = creatorOf(m, key), o = c && c.metrics.total && c.metrics.total.organic, days = daysCovered(m);
   if (!o || !days) return null;
   return { viewsDay: isNum(o.views) ? o.views / days : null, engDay: isNum(o.engagements) ? o.engagements / days : null,
-    viewsPost: isNum(o.views) && o.measured > 0 ? o.views / o.measured : null, er: o.avgEr };
+    viewsPost: isNum(o.views) && o.measured > 0 ? o.views / o.measured : null, er: o.overallEr };
 }
 /** Whole percent, rounded the same way as the headline above the table. */
 function change(a, b) {
@@ -617,7 +617,7 @@ function versusBlock(m, prev, key) {
   else if (isNum(ch)) h += `<div class="verdict ${n < 5 ? "flat" : ch > 0 ? "up" : "down"}">${n < 5 ? tr(`Views hampir sama dengan ${last}`, `Views about the same as ${last}`)
     : ch > 0 ? tr(`▲ Views naik ${n}% dari ${last}`, `▲ Views up ${n}% on ${last}`) : tr(`▼ Views turun ${n}% dari ${last}`, `▼ Views down ${n}% on ${last}`)}</div>`;
   const rows = [[tr("Views per hari", "Views per day"), "viewsDay", "num"], [tr("Views per konten", "Views per post"), "viewsPost", "num"],
-    [tr("Engagement per hari", "Engagement per day"), "engDay", "num"], [tr("Rata-rata ER", "Average ER"), "er", "pct"]];
+    [tr("Engagement per hari", "Engagement per day"), "engDay", "num"], [tr("ER organik", "Organic ER"), "er", "pct"]];
   const f = (kind, v) => (!isNum(v) ? "-" : kind === "pct" ? Fmt.pct(v) : Fmt.compact(Math.round(v)));
   h += `<div class="tbl" style="--cols:1.5fr 1fr 1fr .9fr"><div class="tr head"><span></span><span class="r">${esc(Fmt.ym(prev.ym, true))}</span><span class="r">${esc(Fmt.ym(m.ym, true))}</span><span class="r">Δ</span></div>${rows.map(([l, k, kind], i) => {
     const [dt, dc] = kind === "pct" || !(a[k] > 0) || !isNum(b[k]) ? delta(kind, a[k], b[k]) : change(a[k], b[k]);
@@ -709,7 +709,7 @@ function creatorScreen(key) {
   let op = sectTitle(tr("Organik vs Paid Boost", "Organic vs Paid Boost"), tr("Semua kanal · Total = gabungan organik + paid", "All channels · Total = organic + paid combined"));
   op += organicPaidTable(t);
   plats.filter(p => p.metrics.paidBoost && p.metrics.paidBoost.contents > 0).forEach(p => { op += `<div class="label-l">${esc(Fmt.platform(p.platform))}</div>` + organicPaidTable(p.metrics, true); });
-  op += `<div class="body-s cm">${tr("Rata-rata ER = rata-rata ER tiap konten. ER keseluruhan = total engagement ÷ total views.", "Average ER = mean of each post's ER. Overall ER = total engagement ÷ total views.")}</div>`;
+  op += `<div class="body-s cm">${tr("ER = total engagement ÷ total views, hanya dari konten yang punya views.", "ER = total engagement ÷ total views, counting only posts with views.")}</div>`;
 
   let met = sectTitle(tr("Performa per platform", "Performance by platform"), "Views, engagement & ER");
   met += `<div class="label-l">Views</div>`;
@@ -717,7 +717,7 @@ function creatorScreen(key) {
   met += `<hr class="div">`;
   const all = plats.map(p => p.metrics).concat([t]);
   const mrows = [[tr("Konten", "Posts"), x => String(x.contents || 0)], ["Story", x => String(x.stories || 0)], ["Views", x => Fmt.compact(x.views)], ["Likes", x => Fmt.compact(x.likes)],
-    [tr("Komentar", "Comments"), x => Fmt.compact(x.comments)], ["Share & Repost", x => Fmt.compact(x.shares)], ["Saves", x => Fmt.compact(x.saves)], ["Engagement", x => Fmt.compact(x.engagements)], [tr("Rata-rata ER", "Avg ER"), x => Fmt.pct(x.avgEr)]];
+    [tr("Komentar", "Comments"), x => Fmt.compact(x.comments)], ["Share & Repost", x => Fmt.compact(x.shares)], ["Saves", x => Fmt.compact(x.saves)], ["Engagement", x => Fmt.compact(x.engagements)], [tr("ER organik", "Organic ER"), x => Fmt.pct((x.organic || {}).overallEr)]];
   met += table(`1.3fr ${all.map(() => "1fr").join(" ")}`, plats.map(p => Fmt.platform(p.platform)).concat(["Total"]), mrows.map(([l, f]) => [l, ...all.map(f)]), { boldLast: true });
   met += `<div class="body-s cm">${tr('"-" = data tidak tersedia di platform itu (mis. YouTube tidak punya data share & saves) atau belum diisi.', '"-" = not available on that platform (e.g. YouTube has no share & save data) or not filled in yet.')}</div>`;
 
@@ -731,10 +731,10 @@ function rankingsCard(m, c) {
   const p = S.rankP[c.key] || (first && first.platform) || "YT";
   const r = (c.rankings || []).find(x => x.platform === p);
   let h = sectTitle(tr("Konten works & kurang works", "Top & underperforming content"), tr("Per platform · views, engagement & ER dibanding rata-rata platform bulan ini", "Per platform · views, engagement & ER vs. the platform's monthly average"));
-  h += note(tr("Hanya konten Organik. Konten bertanda Paid Boost tidak pernah ditampilkan di sini. Konten masuk jika ER-nya dalam rentang ±0,75 poin dari rata-rata ER organik platform.", "Organic posts only. Posts tagged Paid Boost are never featured here. A post qualifies when its ER is within ±0.75 points of the platform's organic average ER."));
+  h += note(tr("Hanya konten Organik. Konten bertanda Paid Boost tidak pernah ditampilkan di sini. Konten masuk jika ER-nya dalam rentang ±0,75 poin dari rata-rata ER per konten organik di platform itu.", "Organic posts only. Posts tagged Paid Boost are never featured here. A post qualifies when its ER is within ±0.75 points of the platform's average ER per organic post."));
   h += chips("rankp", OWN.map(x => [x, Fmt.platform(x)]), p, true);
   if (!r || !r.poolSize) return card(h + note(tr(`Belum ada konten ${Fmt.platform(p)} dengan metrik bulan ini.`, `No ${Fmt.platform(p)} posts with metrics this month yet.`)));
-  h += `<div class="body-s c2">${tr(`Rata-rata ER organik ${Fmt.platform(p)}: `, `${Fmt.platform(p)} organic average ER: `)}${esc(Fmt.pct(r.avgEr))}${tr(` · dari ${r.poolSize} konten organik terukur`, ` · from ${r.poolSize} measured organic posts`)}</div>`;
+  h += `<div class="body-s c2">${tr(`Rata-rata ER per konten organik ${Fmt.platform(p)}: `, `${Fmt.platform(p)} average ER per organic post: `)}${esc(Fmt.pct(r.avgEr))}${tr(` · dari ${r.poolSize} konten organik terukur`, ` · from ${r.poolSize} measured organic posts`)}</div>`;
   const post = id => (m.posts || []).find(x => x.id === id);
   const ins = id => (m.insights || []).find(x => x.postId === id);
   h += `<div class="rankhdr top">${tr("3 konten yang works", "3 content that works")}</div>`;
@@ -750,7 +750,7 @@ function postCard(p, ins, rank, top, avgEr) {
   let h = `<div class="flow">${pill("#" + rank, top ? "st-PUBLISHED" : "st-REJECTED")}${pill(Fmt.platform(p.platform) + " · " + Fmt.type(p.type), "p-cont")}${pill(p.paid ? "Paid Boost" : tr("Organik", "Organic"), p.paid ? "p-paid" : "p-org")}${pill(Fmt.date(p.date), "p-track")}</div>`;
   h += `<div class="body-m">${esc(p.desc)}</div>`;
   h += `<div class="mini">${[["Views", Fmt.num(p.views)], ["Likes", Fmt.num(p.likes)], [tr("Komentar", "Comments"), Fmt.num(p.comments)], ["Share", Fmt.num(p.shares)], ["Saves", Fmt.num(p.saves)], ["ER", Fmt.pct(p.er)]].map(([l, v]) => `<div><span class="label-s cm">${esc(l)}</span><b>${esc(v)}</b></div>`).join("")}</div>`;
-  if (isNum(p.er) && isNum(avgEr)) h += `<div class="label-m num" style="color:${top ? "var(--pub-fg)" : "var(--rej-fg)"}">ER ${esc(Fmt.pct(p.er))} · ${esc(Fmt.signedPts(p.er - avgEr))} ${tr("poin vs rata-rata", "pts vs average")} ${esc(Fmt.pct(avgEr))}</div>`;
+  if (isNum(p.er) && isNum(avgEr)) h += `<div class="label-m num" style="color:${top ? "var(--pub-fg)" : "var(--rej-fg)"}">ER ${esc(Fmt.pct(p.er))} · ${esc(Fmt.signedPts(p.er - avgEr))} ${tr("poin vs rata-rata per konten", "pts vs the average per post")} ${esc(Fmt.pct(avgEr))}</div>`;
   if (ins) {
     const box = (t, b) => `<div class="aibox"><span class="h">${esc(t)}</span><span class="body-m">${esc(bi(b) || "-")}</span></div>`;
     h += box(tr("Konten apa ini", "What it is"), ins.what) + box(top ? tr("Kenapa works", "Why it worked") : tr("Kenapa kurang works", "Why it underperformed"), ins.why) + box(top ? tr("Cara mengulang", "How to repeat it") : tr("Saran perbaikan", "How to improve"), ins.tip);
@@ -996,11 +996,11 @@ function channelCompare(platform, ca, cb, ma, mb) {
   const R = [];
   const sec = l => R.push({ sec: l });
   const row = (l, va, vb, kind, sub) => R.push({ l, va, vb, kind, sub });
-  const posts = tr("Konten tayang (non-Story)", "Posts (non-Story)"), avgEr = tr("Rata-rata ER", "Average ER"), open = !!S.cmpOpen[platform];
+  const posts = tr("Konten tayang (non-Story)", "Posts (non-Story)"), open = !!S.cmpOpen[platform];
   if (!open) {
     row(posts, a.contents || 0, b.contents || 0, "count");
     row("Views", a.views, b.views, "num"); row(org, o(a).views, o(b).views, "num", true);
-    row("Engagement", a.engagements, b.engagements, "num"); row(avgEr, a.avgEr, b.avgEr, "pct"); row("Followers", fa1, fb1, "num");
+    row("Engagement", a.engagements, b.engagements, "num"); row(tr("ER organik", "Organic ER"), o(a).overallEr, o(b).overallEr, "pct"); row("Followers", fa1, fb1, "num");
   } else {
     sec(tr("Konten", "Content"));
     row(posts, a.contents || 0, b.contents || 0, "count");
@@ -1008,7 +1008,7 @@ function channelCompare(platform, ca, cb, ma, mb) {
     sec("Views"); row("Total", a.views, b.views, "num"); row(org, o(a).views, o(b).views, "num", true); row("Paid Boost", pb(a).views, pb(b).views, "num", true);
     sec("Engagement"); row("Total", a.engagements, b.engagements, "num"); row(org, o(a).engagements, o(b).engagements, "num", true); row("Paid Boost", pb(a).engagements, pb(b).engagements, "num", true);
     row("Likes", a.likes, b.likes, "num", true); row(tr("Komentar", "Comments"), a.comments, b.comments, "num", true); row("Share & Repost", a.shares, b.shares, "num", true); row("Saves", a.saves, b.saves, "num", true);
-    sec(avgEr); row("Total", a.avgEr, b.avgEr, "pct"); row(org, o(a).avgEr, o(b).avgEr, "pct", true); row("Paid Boost", pb(a).avgEr, pb(b).avgEr, "pct", true); row(tr("ER keseluruhan", "Overall ER"), a.overallEr, b.overallEr, "pct", true);
+    sec("ER"); row(org, o(a).overallEr, o(b).overallEr, "pct"); row("Paid Boost", pb(a).overallEr, pb(b).overallEr, "pct", true); row("Total", a.overallEr, b.overallEr, "pct", true);
     sec("Followers"); row(tr("Akhir bulan", "End of month"), fa1, fb1, "num"); row(tr("Pertumbuhan", "Growth"), isNum(fa0) && isNum(fa1) ? fa1 - fa0 : null, isNum(fb0) && isNum(fb1) ? fb1 - fb0 : null, "num", true);
   }
   const f = (k, v) => (k === "count" ? (isNum(v) ? Fmt.num(v) : "-") : k === "pct" ? Fmt.pct(v) : Fmt.compact(v));

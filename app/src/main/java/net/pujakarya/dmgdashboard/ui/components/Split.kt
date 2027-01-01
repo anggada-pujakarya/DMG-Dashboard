@@ -46,8 +46,7 @@ fun OrganicPaidTable(m: Metrics, compact: Boolean = false, modifier: Modifier = 
             add("Share & Repost" to { x -> Fmt.compact(x.shares, lang) })
             add("Saves" to { x -> Fmt.compact(x.saves, lang) })
         }
-        add(tr("Rata-rata ER", "Average ER") to { x -> Fmt.pct(x.avgEr, lang) })
-        add(tr("ER keseluruhan", "Overall ER") to { x -> Fmt.pct(x.overallEr, lang) })
+        add("ER" to { x -> Fmt.pct(x.overallEr, lang) })
     }
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, Neutral.Border, RoundedCornerShape(12.dp)).background(Color.White)) {
         Row(Modifier.fillMaxWidth().background(Neutral.Track).padding(horizontal = 10.dp, vertical = 8.dp)) {

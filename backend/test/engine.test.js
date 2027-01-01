@@ -217,6 +217,11 @@ test('per-creator AI input contains only that creator; applyMonthAi_ validates i
   assert.deepStrictEqual(Array.from(ctx.creatorAiSchema_(true).required), ['creatorSummary', 'insights', 'homeSummary']);
 });
 
+test('the AI gets one ER per metrics block: total engagement / total views', () => {
+  const m = ctx.aiMetrics_({ views: 1000, avgEr: 9, overallEr: 2, organic: { avgEr: 8, overallEr: 3 }, paidBoost: null });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(m)), { views: 1000, erPct: 2, organic: { erPct: 3 }, paidBoost: null });
+});
+
 test('versusLastMonth compares organic views per day, never Paid Boost', () => {
   const month = (ym, generatedAt, organicViews, lastDay) => ({
     ym, labelEn: ym, generatedAt,
