@@ -21,7 +21,7 @@
  * Setup: see README.md (section "Engine setup").
  */
 
-var ENGINE_VERSION = '1.9.2';
+var ENGINE_VERSION = '1.9.3';
 var PARSE_VERSION = 2;
 
 // Folder IDs are NOT stored in code (the repo is public and the folders are link-shared).
@@ -354,8 +354,8 @@ function baseMetrics_(posts) {
     shares: sumField_(nonStory, 'shares'),
     saves: sumField_(nonStory, 'saves'),
     engagements: sumField_(nonStory, 'eng'),
-    avgEr: round2_(mean_(measured.map(function (p) { return p.er; }))),        // average of per-post ER
-    overallEr: (mViews && mEng !== null) ? round2_(mEng / mViews * 100) : null   // total engagement / total views
+    avgEr: round2_(mean_(measured.map(function (p) { return p.er; }))),        // average of per-post ER: only the yardstick for single posts (rankings)
+    overallEr: (mViews && mEng !== null) ? round2_(mEng / mViews * 100) : null   // total engagement / total views: THE ER shown everywhere, same as the trackers' Executive Recap
   };
 }
 
@@ -513,7 +513,7 @@ function compactAiPost_(p, avgEr) {
   return {
     postId: p.id, platform: p.platform, type: p.type, date: p.date, paid: p.paid,
     views: p.views, likes: p.likes, comments: p.comments, sharesReposts: p.shares, saves: p.saves,
-    engagementRatePct: p.er, platformAverageErPct: avgEr,
+    engagementRatePct: p.er, platformAverageErPerPostPct: avgEr,
     description: (p.desc || '').slice(0, 400),
     collab: p.collab || undefined,
     teamSentimentNote: p._sentiment || undefined,
@@ -538,7 +538,7 @@ function versusLastMonth_(model, prev, key) {
     var o = c && c.metrics.total.organic;
     var days = daysCovered_(m);
     if (!o || !days || o.views === null) return null;
-    return { days: days, viewsPerDay: Math.round(o.views / days), viewsPerPost: o.measured ? Math.round(o.views / o.measured) : null, avgErPct: o.avgEr };
+    return { days: days, viewsPerDay: Math.round(o.views / days), viewsPerPost: o.measured ? Math.round(o.views / o.measured) : null, erPct: o.overallEr };
   };
   var a = side(prev);
   var b = side(model);
@@ -548,6 +548,17 @@ function versusLastMonth_(model, prev, key) {
     previousMonth: prev.labelEn, scope: 'organic only', direction: Math.abs(pct) < 5 ? 'about the same' : pct > 0 ? 'up' : 'down',
     viewsPerDayChangePct: Math.abs(pct), previous: a, current: b
   };
+}
+
+/** Metrics for the AI with one ER only (total engagement / total views), so its text quotes the number readers see. */
+function aiMetrics_(m) {
+  var o = {};
+  Object.keys(m).forEach(function (k) {
+    if (k === 'avgEr') return;
+    if (k === 'overallEr') o.erPct = m[k];
+    else o[k] = m[k] && typeof m[k] === 'object' ? aiMetrics_(m[k]) : m[k];
+  });
+  return o;
 }
 
 /** Compact AI input for ONE creator (keeps each Gemini call short: Apps Script cuts requests at ~60 s). */
@@ -568,8 +579,8 @@ function buildCreatorAiInput_(model, key, includeHome, prev) {
       key: key,
       name: CREATOR_NAMES[key],
       contentCountByType: c.volume.total,
-      totalsOwnChannels: c.metrics.total,
-      perPlatform: c.metrics.byPlatform.map(function (b) { return { platform: b.platform, metrics: b.metrics }; }),
+      totalsOwnChannels: aiMetrics_(c.metrics.total),
+      perPlatform: c.metrics.byPlatform.map(function (b) { return { platform: b.platform, metrics: aiMetrics_(b.metrics) }; }),
       followers: c.followers,
       versusLastMonth: versusLastMonth_(model, prev, key) || undefined,
       topPosts: top,
@@ -579,9 +590,9 @@ function buildCreatorAiInput_(model, key, includeHome, prev) {
   };
   if (includeHome) {
     input.bothCreatorsForHomeSummary = model.creators.map(function (x) {
-      return { key: x.key, name: CREATOR_NAMES[x.key], contentCountByType: x.volume.total, totalsOwnChannels: x.metrics.total, versusLastMonth: versusLastMonth_(model, prev, x.key) || undefined };
+      return { key: x.key, name: CREATOR_NAMES[x.key], contentCountByType: x.volume.total, totalsOwnChannels: aiMetrics_(x.metrics.total), versusLastMonth: versusLastMonth_(model, prev, x.key) || undefined };
     });
-    input.combinedTotals = model.totals;
+    input.combinedTotals = aiMetrics_(model.totals);
   }
   return input;
 }
@@ -617,12 +628,13 @@ function creatorAiPrompt_(input, includeHome) {
     '- Use ONLY numbers that appear in the data, copied exactly. Never invent, estimate or recompute numbers. Qualitative wording is preferred.',
     '- Format numbers for readers: in "id" use dots for thousands and a comma for decimals (18.740.500 views, ER 2,26%); in "en" use commas for thousands and a dot for decimals (18,740,500 views, ER 2.26%). Never write long unformatted numbers like 18740500.',
     '- Engagement rate (ER) = (likes + comments + shares/reposts + saves) / views. YouTube has no share/save data, so judge YouTube posts only against YouTube.',
+    '- erPct is total engagement / total views. When you quote an ER for a creator, platform or month, use the organic erPct and call it organic ER. platformAverageErPerPostPct is only for judging single posts in topPosts/bottomPosts.',
     '- Instagram/TikTok Stories are counted as content but have no metrics; do not discuss story metrics.',
     '- If posts still have pending metrics (pending > 0), mention that metrics are still being filled in by the team.',
     '- Metrics have "organic" and "paidBoost" splits. When paidBoost.contents > 0, briefly contrast organic vs Paid Boost performance.',
     '- When versusLastMonth is present, say first whether organic views per day went up, down or stayed about the same against that month, with its viewsPerDayChangePct. If the direction is down, never call the month strong, solid or good overall. Without versusLastMonth, do not judge the month as strong or weak.',
     '- Never present views that come mostly from Paid Boost as good performance.',
-    '- topPosts/bottomPosts are ORGANIC posts only, featured within +/-0.75 ER points of the organic average; never call them paid.',
+    '- topPosts/bottomPosts are ORGANIC posts only, featured within +/-0.75 ER points of that platform\'s average ER per organic post; never call them paid.',
     'Tasks:',
     '1) creatorSummary: 2-3 sentences about ' + input.creator.name + ' this month across YouTube, Instagram and TikTok.'
   ];

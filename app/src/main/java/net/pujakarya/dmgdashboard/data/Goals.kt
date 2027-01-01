@@ -44,10 +44,10 @@ val MonthData.daysCovered: Int
     }
 
 /** Organic results spread over the days covered, so a running month can be compared with a full one. */
-data class Pace(val viewsPerDay: Double?, val viewsPerPost: Double?, val engagementPerDay: Double?, val avgEr: Double?)
+data class Pace(val viewsPerDay: Double?, val viewsPerPost: Double?, val engagementPerDay: Double?, val er: Double?)
 
 fun MonthData.pace(creator: String): Pace? {
     val o = creator(creator)?.metrics?.total?.organic ?: return null
     val days = daysCovered.takeIf { it > 0 } ?: return null
-    return Pace(o.views?.div(days), if (o.measured > 0) o.views?.div(o.measured) else null, o.engagements?.div(days), o.avgEr)
+    return Pace(o.views?.div(days), if (o.measured > 0) o.views?.div(o.measured) else null, o.engagements?.div(days), o.overallEr)
 }
